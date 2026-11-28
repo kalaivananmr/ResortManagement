@@ -49,7 +49,8 @@ CONFIG_V1 = dict(
     hold_duration_minutes=10,                                        # A3 #10
     food_selection_cutoff_hours=24,                                  # TEST DATA (open item 7)
     child_max_age=12,                                                # A4 (decided)
-    min_nights=1, max_nights=14, max_advance_booking_days=365,       # TEST DATA (A5.8 admin-set)
+    min_nights=1, max_nights=14,                                     # TEST DATA (A5.8 admin-set)
+    max_advance_booking_days=120,                                    # Decided 28 Nov 2026 (D-38 answer)
     same_day_booking_cutoff=time(18, 0),                             # TEST DATA
     max_active_holds_per_customer=1,                                 # A5.10 proposed default
     payment_link_validity_minutes=60,                                # TEST DATA (15..1440)

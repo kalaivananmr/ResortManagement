@@ -27,38 +27,38 @@ Answers given by the business owner. They add to or change Appendix A/B of spec 
 
 ## Answers for Phases 3-8 (28 Nov 2026)
 
-The business answer is given as written; "Interpretation" is how it will be built. Items marked **Clarify** need a short confirmation before that phase is finished.
+The business answer is given as written; "Interpretation" is how it will be built. Follow-up answers of 28 Nov 2026 are included. Items marked **Confirm** or **still open** need an answer before that phase is finished.
 
 | No. | Phase | Business answer | Interpretation / to clarify |
 |---|---|---|---|
 | 3 | 3 | Configurable: balance paid before check-in or at check-out. If not paid, mark it as a pending bill | Setting `balance_due_at` = BEFORE_CHECK_IN or AT_CHECK_OUT. An unpaid balance after the deadline gives payment state "pending bill" (instead of OVERDUE) |
-| 12 | 3 | Once someone books, lock the dates for ½ hour or until payment is made, whichever is earlier | The hold for online payment becomes 30 minutes (configurable) and ends at once on payment. **Clarify:** a payment that arrives after the 30 minutes, when the dates are taken, still needs a rule (refund automatically or manual review?) |
+| 12 | 3 | Lock the dates for ½ hour or until payment, whichever is earlier. A payment that arrives after the lock, when the dates are taken: **refund automatically** | Online-payment hold of 30 minutes (configurable), ended at once by payment. Late payment with dates taken: automatic full refund through Razorpay, recorded and notified (the D-29 admin approval does not apply to this system refund; confirm if it should) |
 | D-26 | 3 | Balance can be paid offline as UPI or cash; configurable: both, or only one | Setting for the allowed offline methods: UPI, CASH, or both |
-| D-27 | 3 | Yes | Tax invoices will be issued. **Clarify:** invoice timing (at booking, at check-out?), GSTIN, legal name and address for the invoice |
+| D-27 | 3 | Invoice **at check-out only**; duplicate/reprint possible; GSTIN and legal name configurable by the admin | Tax invoice created at check-out with a sequential number; reprints are marked DUPLICATE; GSTIN, legal name and address are admin settings |
 | D-40 | 3 | Razorpay | Razorpay behind the gateway interface. Fees are not stated (only needed for reconciliation reports) |
-| 4 | 4 | No cancellation once the guest has checked in | Cancellation is refused after check-in. **Clarify:** the tier ranges before check-in (e.g. 7+ days 100%, 3-7 days 50%, under 3 days 0%) |
-| 5 | 4 | The refund includes only the food | **Clarify:** read as "food is refundable; taxes, add-ons and gateway fees are not". Is the room amount refundable under the tiers? |
+| 4 | 4 | No cancellation after check-in. Cancellation tiers configurable by the admin: **Full, 75%, 50%, 25%** | Up to 9 admin-set tiers (hours/days before check-in → refund %), seeded as 100 / 75 / 50 / 25%. Cancellation refused after check-in. The ₹1,000 advance stays non-refundable (A7.3) |
+| 5 | 4 | Only the food is refunded; tiers above | Read together with item 4: the tier percentage applies to the booking amount; taxes, add-ons and gateway fees are not refunded. **Confirm:** is food refunded in full, or by the same tier percentage? |
 | D-17g | 4 | Booking date | The date-change horizon is counted from the original booking date |
 | D-17l | 4 | No: show a warning that no price exists, and let the admin add the price | A new night with no rate in the original price list blocks the change with a warning until the admin adds a rate |
 | D-18 | 4 | Resort cancels: a fully paid booking is refunded according to configuration; advance only, no refund | As stated; refund percentage for fully paid bookings is a setting |
 | D-29 | 4 | All refunds go for admin approval | Every refund needs Administrator approval. The refund order across several payments is still open (proposed: newest payment first) |
 | D-20 | 5 | Store the ID copy; retention period set by the admin | Encrypted storage of the ID image, with automatic deletion after the configured days |
-| D-21 | 5 | (no answer) | **Open:** what counts as a no-show, and the charge |
-| D-22 | 5 | Late check-out and early check-in depend on availability | Allowed only if the room is free on the adjacent day. **Clarify:** charge amount (configurable?) |
+| D-21 | 5 | **Staff mark a no-show by hand**; the system only reminds them about late guests. No refund, as per the cancellation policy | Reminder list of guests not checked in after check-in time; staff action "Mark no-show" (frees the rooms); no refund |
+| D-22 | 5 | Late check-out and early check-in depend on availability | Allowed only if the room is free on the adjacent day. **Confirm:** charge amount (proposed: admin setting, like your other answers) |
 | D-23 | 5 | Security deposit is admin-configurable | On/off and amount are settings; returned at check-out |
 | 6 | 6 | Food is priced per person | Per-person price per meal option |
 | 7 | 6 | Food deadline and late-change approval are admin-configurable | Settings |
 | D-31 | 6 | Meals on arrival and departure days are admin-configurable | Settings |
 | D-32 | 6 | No choice by the deadline = no food service | No meals are served |
 | D-33 | 6 | One meal cannot be split across options | One option per meal per date |
-| 11 | 7 | Yes | **Clarify:** which WhatsApp Business provider, and who owns the number |
+| 11 | 7 | **Meta WhatsApp Cloud API**; the resort owner owns the number | Integrate the Meta Cloud API directly; number and Meta Business account registered to the owner |
 | D-30 | 7 | The chatbot may not cancel | Cancellation requests are handed to staff |
 | D-35 | 7 | English only; staff hours 10 AM to 6 PM for booking assistance; no limit on messages | Out-of-hours chats get an automatic reply and are queued for staff |
 | D-36 | 7 | WhatsApp and email both included | Notifications go by WhatsApp and email |
 | D-41 | 7 | Guests book on the web only; WhatsApp is for enquiries, and staff complete the booking | The chatbot does not create bookings |
 | D-13 | 8 | Bookings work without issues: bulk and single, whole resort and single room | Acceptance tests cover these cases |
-| D-14 | 8 | Agencies can book the whole resort | **Clarify:** is an agency a separate channel or account with its own rates or commission? |
+| D-14 | 8 | Agencies can book the whole resort and are **treated as ordinary customers** | No separate agency channel, rates or commission. OTA listings stay out of scope |
 | D-34 | 8 | Discounts and promotions are included; the admin sets a maximum percentage for each discount | Create the conditional `discount_rules` table; max % per discount |
-| D-37 | 8 | 30 minutes | **Clarify:** read as maximum data loss (RPO) and recovery time (RTO) of 30 minutes. Response-time and availability targets are not stated |
-| D-38 | 8 | 120 days in advance | **Clarify:** unclear. Is this "keep personal data 120 days after the stay", or "bookings can be made up to 120 days in advance"? |
+| D-37 | 8 | 30 minutes (**confirmed**: maximum data loss and recovery time) | RPO 30 min and RTO 30 min: database backups/WAL archiving at least every 30 minutes and a tested restore. Response-time and availability targets still not stated |
+| D-38 | 8 | Guests **can book up to 120 days in advance** | Applied now: max_advance_booking_days = 120 (admin setting, tested). Note: D-38 originally asked how long personal data is kept; that retention period is **still open** |
 | D-39 | 8 | Walk-in is a separate channel | Walk-in bookings are a separate channel |

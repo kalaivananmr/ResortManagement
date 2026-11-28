@@ -151,10 +151,23 @@ def test_past_dates_and_booking_window_rejected(client, R):
     from tests.booking_helpers import resort_today
     r = client.post("/api/quotes", json=stay(resort_today() - timedelta(days=1), rooms=[R["R1"]]))
     assert r.status_code == 422 and "in the past" in r.text
-    r = client.post("/api/quotes", json=stay(night(TUE, 60), rooms=[R["R1"]]))   # > 365 days ahead
-    assert r.status_code == 422 and "365 days ahead" in r.text
+    r = client.post("/api/quotes", json=stay(night(TUE, 60), rooms=[R["R1"]]))   # > 400 days ahead
+    assert r.status_code == 422 and "days ahead" in r.text
     r = client.post("/api/quotes", json=stay(night(TUE, 10), nights=15, rooms=[R["R1"]]))
     assert r.status_code == 422 and "Maximum stay is 14" in r.text
+
+
+def test_booking_window_120_days_decided(client, h, R, current_config):
+    """D-38 answer (28 Nov 2026): guests can book up to 120 days in advance (admin setting)."""
+    from tests.booking_helpers import resort_today
+    from tests.conftest import editable
+    client.put(f"/api/admin/configuration/{current_config['id']}", headers=h["admin1"],
+               json=editable(current_config, max_advance_booking_days=120))
+    day120 = resort_today() + timedelta(days=120)
+    ok = client.post("/api/quotes", json=stay(day120, rooms=[R["R3"]]))
+    late = client.post("/api/quotes", json=stay(day120 + timedelta(days=1), rooms=[R["R3"]]))
+    assert ok.status_code == 200, ok.text
+    assert late.status_code == 422 and "at most 120 days ahead" in late.text
 
 
 def test_db015_customer_cannot_see_another_customers_booking(client, R):

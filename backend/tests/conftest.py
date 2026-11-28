@@ -14,6 +14,10 @@ def seed_state():
     """Start from the documented seed data (python -m app.seed --reset)."""
     from app.seed import main as seed
     seed(reset=True)
+    # Booking tests spread their stays over ~44 weeks so they never compete for a room. The decided
+    # booking window (120 days) is checked by its own test; widen it for the rest of the session.
+    with create_engine(settings.migration_database_url).begin() as c:
+        c.execute(text("UPDATE resort_app.resort_configuration SET max_advance_booking_days = 400"))
 
 
 @pytest.fixture(scope="session")
