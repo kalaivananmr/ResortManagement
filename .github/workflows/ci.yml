@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start PostgreSQL 16 and Keycloak
+        run: docker compose up -d db keycloak
+
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements-dev.txt
+
+      - name: Wait for services
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8180/realms/lakshmi-resort/.well-known/openid-configuration >/dev/null && break
+            sleep 3
+          done
+
+      - name: Migrate an empty database and seed
+        working-directory: backend
+        run: |
+          alembic upgrade head
+          python -m app.seed --reset
+
+      - name: Backend tests (schema, constraints, MFA, RBAC, configuration)
+        working-directory: backend
+        run: pytest -q --junitxml=../reports/pytest-results.xml
+
+      - name: Build images
+        run: docker compose --profile app build
+
+      - name: Start API and web
+        working-directory: backend
+        run: |
+          nohup uvicorn app.main:app --host 127.0.0.1 --port 8010 > ../api.log 2>&1 &
+          docker compose --profile app up -d --no-deps web
+
+      - name: End-to-end tests (Playwright)
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chrome
+          npx playwright test
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-reports
+          path: reports/

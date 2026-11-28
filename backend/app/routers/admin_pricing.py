@@ -1,0 +1,116 @@
+"""/api/admin: rooms, price list, special dates, extra-guest charges and taxes (Administrator only)."""
+from datetime import date, datetime, timezone
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.auth import CurrentUser, get_resort, require_admin, require_permission
+from app.db import get_db
+from app.models_booking import Room
+from app.services import price_admin as pa
+
+router = APIRouter(prefix="/api/admin", tags=["admin: rooms & pricing"], dependencies=[Depends(require_admin)])
+Manage = Depends(require_permission("config.manage"))
+
+
+@router.get("/rooms")
+def list_rooms(db: Session = Depends(get_db)):
+    resort = get_resort(db)
+    return [pa.room_out(r) for r in db.scalars(select(Room).where(Room.resort_id == resort.id)
+                                               .order_by(Room.sort_order, Room.id))]
+
+
+@router.post("/rooms", status_code=201)
+def add_room(body: pa.RoomIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.room_out(pa.save_room(db, get_resort(db), body, user.user_id))
+
+
+@router.put("/rooms/{room_id}")
+def edit_room(room_id: int, body: pa.RoomIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.room_out(pa.save_room(db, get_resort(db), body, user.user_id, room_id))
+
+
+@router.get("/price-list")
+def price_list(start: date, days: int = Query(14, ge=1, le=62), as_of: datetime | None = None,
+               db: Session = Depends(get_db)):
+    """A9.3: the price list as it stood at `as_of` (default: now)."""
+    when = as_of or datetime.now(timezone.utc)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return pa.price_list_view(db, get_resort(db), when, start, days)
+
+
+@router.get("/history/{kind}")
+def price_history(kind: str, db: Session = Depends(get_db)):
+    if kind not in ("pricing_rules", "special_dates", "guest_charge_rules"):
+        from fastapi import HTTPException
+        raise HTTPException(404, "Unknown history")
+    return pa.history(db, get_resort(db), kind)
+
+
+@router.post("/pricing-rules", status_code=201)
+def add_rule(body: pa.PricingRuleIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.rule_out(pa.save_rule(db, get_resort(db), body, user.user_id))
+
+
+@router.put("/pricing-rules/{rule_id}")
+def edit_rule(rule_id: int, body: pa.PricingRuleIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    """Edit = close the old row and insert a new one (DB-058)."""
+    return pa.rule_out(pa.save_rule(db, get_resort(db), body, user.user_id, rule_id))
+
+
+@router.delete("/pricing-rules/{rule_id}")
+def retire_rule(rule_id: int, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.rule_out(pa.retire_rule(db, get_resort(db), rule_id, user.user_id))
+
+
+@router.post("/special-dates", status_code=201)
+def add_special(body: pa.SpecialDateIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.special_out(pa.save_special(db, get_resort(db), body, user.user_id))
+
+
+@router.put("/special-dates/{sid}")
+def edit_special(sid: int, body: pa.SpecialDateIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.special_out(pa.save_special(db, get_resort(db), body, user.user_id, sid))
+
+
+@router.delete("/special-dates/{sid}")
+def retire_special(sid: int, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.special_out(pa.retire_special(db, get_resort(db), sid, user.user_id))
+
+
+@router.post("/guest-charges", status_code=201)
+def add_guest_charge(body: pa.GuestChargeIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.guest_out(pa.save_guest_charge(db, get_resort(db), body, user.user_id))
+
+
+@router.put("/guest-charges/{rid}")
+def edit_guest_charge(rid: int, body: pa.GuestChargeIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.guest_out(pa.save_guest_charge(db, get_resort(db), body, user.user_id, rid))
+
+
+@router.delete("/guest-charges/{rid}")
+def retire_guest_charge(rid: int, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.guest_out(pa.retire_guest_charge(db, get_resort(db), rid, user.user_id))
+
+
+@router.get("/tax-rules")
+def list_taxes(db: Session = Depends(get_db)):
+    return pa.taxes(db, get_resort(db))
+
+
+@router.post("/tax-rules", status_code=201)
+def add_tax(body: pa.TaxRuleIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.tax_out(pa.add_tax(db, get_resort(db), body, user.user_id))
+
+
+class EndTax(BaseModel):
+    valid_to: date | None = None
+    deactivate: bool = False
+
+
+@router.post("/tax-rules/{tid}/end")
+def end_tax(tid: int, body: EndTax, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.tax_out(pa.end_tax(db, get_resort(db), tid, body.valid_to, body.deactivate, user.user_id))

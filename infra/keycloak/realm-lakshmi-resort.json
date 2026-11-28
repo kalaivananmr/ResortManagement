@@ -1,0 +1,249 @@
+{
+  "realm": "lakshmi-resort",
+  "enabled": true,
+  "displayName": "Lakshmi Resort",
+  "sslRequired": "external",
+  "bruteForceProtected": true,
+  "failureFactor": 5,
+  "accessTokenLifespan": 900,
+  "ssoSessionIdleTimeout": 3600,
+  "passwordPolicy": "length(10) and upperCase(1) and digits(1) and specialChars(1) and notUsername",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "otpPolicyLookAheadWindow": 1,
+  "otpPolicyCodeReusable": false,
+  "roles": {
+    "realm": [
+      {
+        "name": "ADMIN",
+        "description": "Administrator: parameter setup, users and roles, date changes"
+      },
+      {
+        "name": "RESERVATIONS",
+        "description": "Resort employee - reservations"
+      },
+      {
+        "name": "FRONT_DESK",
+        "description": "Resort employee - front desk"
+      },
+      {
+        "name": "ACCOUNTS",
+        "description": "Resort employee - accounts"
+      },
+      {
+        "name": "GUEST",
+        "description": "Guest (customer) - first booking on web/app only"
+      }
+    ]
+  },
+  "requiredActions": [
+    {
+      "alias": "CONFIGURE_TOTP",
+      "name": "Configure OTP",
+      "providerId": "CONFIGURE_TOTP",
+      "enabled": true,
+      "defaultAction": true,
+      "priority": 10,
+      "config": {}
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "resort-web",
+      "name": "Lakshmi Resort staff/admin portal",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": [
+        "http://localhost:5180/*"
+      ],
+      "webOrigins": [
+        "http://localhost:5180"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:5180/*"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "admin1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Asha",
+      "lastName": "Admin",
+      "email": "admin1@lakshmi-resort.test",
+      "realmRoles": [
+        "ADMIN",
+        "default-roles-lakshmi-resort"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Test@12345",
+          "temporary": false
+        },
+        {
+          "type": "otp",
+          "userLabel": "Seeded authenticator (test)",
+          "secretData": "{\"value\": \"LakshmiAdminTotp0001\"}",
+          "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+        }
+      ]
+    },
+    {
+      "username": "reservations1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Ravi",
+      "lastName": "Reservations",
+      "email": "reservations1@lakshmi-resort.test",
+      "realmRoles": [
+        "RESERVATIONS",
+        "default-roles-lakshmi-resort"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Test@12345",
+          "temporary": false
+        },
+        {
+          "type": "otp",
+          "userLabel": "Seeded authenticator (test)",
+          "secretData": "{\"value\": \"LakshmiResvTotp00002\"}",
+          "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+        }
+      ]
+    },
+    {
+      "username": "frontdesk1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Farah",
+      "lastName": "FrontDesk",
+      "email": "frontdesk1@lakshmi-resort.test",
+      "realmRoles": [
+        "FRONT_DESK",
+        "default-roles-lakshmi-resort"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Test@12345",
+          "temporary": false
+        },
+        {
+          "type": "otp",
+          "userLabel": "Seeded authenticator (test)",
+          "secretData": "{\"value\": \"LakshmiDeskTotp00003\"}",
+          "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+        }
+      ]
+    },
+    {
+      "username": "accounts1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Anil",
+      "lastName": "Accounts",
+      "email": "accounts1@lakshmi-resort.test",
+      "realmRoles": [
+        "ACCOUNTS",
+        "default-roles-lakshmi-resort"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Test@12345",
+          "temporary": false
+        },
+        {
+          "type": "otp",
+          "userLabel": "Seeded authenticator (test)",
+          "secretData": "{\"value\": \"LakshmiAcctTotp00004\"}",
+          "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+        }
+      ]
+    },
+    {
+      "username": "guest1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Gita",
+      "lastName": "Guest",
+      "email": "guest1@lakshmi-resort.test",
+      "realmRoles": [
+        "GUEST",
+        "default-roles-lakshmi-resort"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Test@12345",
+          "temporary": false
+        },
+        {
+          "type": "otp",
+          "userLabel": "Seeded authenticator (test)",
+          "secretData": "{\"value\": \"LakshmiGuestTotp0005\"}",
+          "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+        }
+      ]
+    },
+    {
+      "username": "probe1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Mfa",
+      "lastName": "Probe",
+      "email": "probe1@lakshmi-resort.test",
+      "realmRoles": [
+        "RESERVATIONS",
+        "default-roles-lakshmi-resort"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Test@12345",
+          "temporary": false
+        },
+        {
+          "type": "otp",
+          "userLabel": "Seeded authenticator (test)",
+          "secretData": "{\"value\": \"LakshmiProbeTotp0006\"}",
+          "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+        }
+      ]
+    },
+    {
+      "username": "probe2",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Mfa",
+      "lastName": "Probe Two",
+      "email": "probe2@lakshmi-resort.test",
+      "realmRoles": [
+        "RESERVATIONS",
+        "default-roles-lakshmi-resort"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Test@12345",
+          "temporary": false
+        },
+        {
+          "type": "otp",
+          "userLabel": "Seeded authenticator (test)",
+          "secretData": "{\"value\": \"LakshmiProbeTotp0007\"}",
+          "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+        }
+      ]
+    }
+  ]
+}

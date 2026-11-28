@@ -1,0 +1,161 @@
+// Customer booking (web): dates & rooms -> price -> OTP -> accept terms -> hold (A5.3, A5.5, A5.11, A9.2).
+// D-16 (decided): no customer login account; the verified mobile number identifies the guest.
+import { useEffect, useState } from 'react'
+import { marked } from 'marked'
+import { ApiError, api, get, send } from '../api'
+import { Countdown, QuoteView, StayForm, defaultStay, fmtDate, useRooms, type Quote, type Stay } from '../booking'
+import { inr, useScrollIntoView } from '../ui'
+
+type Docs = Record<'TERMS' | 'HOUSE_RULES' | 'PRIVACY_NOTICE', { version: string; rendered: string | null }>
+type Held = {
+  reference: string
+  status: string
+  check_in: string
+  check_out: string
+  rooms: { name: string }[]
+  allocation: { status: string; hold_expires_at: string }
+  price: { total: number; non_refundable: number }
+  terms_accepted: { document: string; version: string }[]
+  payment: { note: string }
+}
+
+export default function PublicBooking() {
+  const rooms = useRooms()
+  const [stay, setStay] = useState<Stay>(defaultStay())
+  const [quote, setQuote] = useState<Quote | null>(null)
+  const [err, setErr] = useState('')
+  const [mobile, setMobile] = useState('')
+  const [name, setName] = useState('')
+  const [otpInfo, setOtpInfo] = useState<{ dev_code?: string; mobile: string; delivery?: { provider: string; delivered_to_phone: boolean } } | null>(null)
+  const [code, setCode] = useState('')
+  const [token, setToken] = useState<string | null>(sessionStorage.getItem('guest_token'))
+  const [docs, setDocs] = useState<Docs | null>(null)
+  const [accept, setAccept] = useState(false)
+  const [held, setHeld] = useState<Held | null>(null)
+  const errRef = useScrollIntoView<HTMLDivElement>(err)
+
+  useEffect(() => {
+    get<Docs>('/api/booking-documents').then(setDocs).catch(() => null)
+  }, [])
+
+  const run = async (fn: () => Promise<void>) => {
+    setErr('')
+    try {
+      await fn()
+    } catch (e) {
+      const ae = e as ApiError
+      const d = ae.detail as { errors?: string[] }
+      setErr(d?.errors?.length ? d.errors.join(' · ') : ae.message)
+    }
+  }
+  const getQuote = () => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', stay)))
+  const requestOtp = () => run(async () => setOtpInfo(await send('POST', '/api/auth/otp/request', { mobile })))
+  const verifyOtp = () =>
+    run(async () => {
+      const r = await send<{ guest_token: string }>('POST', '/api/auth/otp/verify', { mobile, code })
+      sessionStorage.setItem('guest_token', r.guest_token)
+      setToken(r.guest_token)
+    })
+  const createHold = () =>
+    run(async () => {
+      const r = await api<Held>('/api/holds', {
+        method: 'POST',
+        headers: { 'X-Guest-Token': token!, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ ...stay, full_name: name, accept_terms: accept }),
+      })
+      setHeld(r)
+    })
+
+  return (
+    <div className="public">
+      <header className="public-head">
+        <div className="brand-lg">Lakshmi Resort</div>
+        <div className="subtitle" style={{ margin: 0, color: '#d9ebe7' }}>Book a room, or the whole resort</div>
+      </header>
+      <main className="public-main">
+        {err && <div ref={errRef} className="banner bad" data-testid="booking-error">{err}</div>}
+        {held ? (
+          <div className="panel" data-testid="hold-confirmation">
+            <h2>Your dates are held</h2>
+            <div className="banner ok">
+              Booking reference <strong data-testid="hold-reference">{held.reference}</strong> — {held.rooms.map((r) => r.name).join(' + ')},{' '}
+              {fmtDate(held.check_in)} → {fmtDate(held.check_out)}. Status: <strong data-testid="hold-status">{held.status.replace('_', ' ')}</strong>.
+            </div>
+            <div className="cards">
+              <div className="card"><div className="k">Hold expires in</div><div className="v"><Countdown until={held.allocation.hold_expires_at} /></div></div>
+              <div className="card"><div className="k">Total</div><div className="v" data-testid="hold-total">{inr(held.price.total)}</div></div>
+              <div className="card"><div className="k">Non-refundable advance</div><div className="v">{inr(held.price.non_refundable)}</div></div>
+            </div>
+            <p>Accepted: {held.terms_accepted.map((t) => `${t.document.replace('_', ' ').toLowerCase()} ${t.version}`).join(', ')}.</p>
+            <div className="banner info">{held.payment.note}</div>
+          </div>
+        ) : (
+          <>
+            <section className="panel">
+              <h2>1. Dates, rooms and guests</h2>
+              <StayForm value={stay} onChange={(s) => { setStay(s); setQuote(null) }} rooms={rooms} />
+              <button data-testid="get-quote" onClick={getQuote} style={{ marginTop: 12 }}>See price</button>
+            </section>
+            {quote && (
+              <section className="panel">
+                <h2>2. Price</h2>
+                <QuoteView q={quote} />
+              </section>
+            )}
+            {quote?.available && (
+              <section className="panel">
+                <h2>3. Verify your mobile number</h2>
+                {token ? (
+                  <div className="banner ok" data-testid="otp-verified">Mobile number verified.</div>
+                ) : (
+                  <>
+                    <div className="row">
+                      <label className="field"><span className="lbl">Mobile number</span>
+                        <input data-testid="mobile" value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="98765 43210" /></label>
+                      <button data-testid="send-otp" onClick={requestOtp} style={{ marginTop: 18 }}>Send code</button>
+                    </div>
+                    {otpInfo && (
+                      <>
+                        {otpInfo.dev_code && (
+                          <div className="banner warn" data-testid="dev-code">
+                            Test environment: the code was sent by the dummy SMS sender ({otpInfo.delivery?.provider}) and does not reach your phone. Your code is <strong>{otpInfo.dev_code}</strong>.
+                          </div>
+                        )}
+                        <div className="row">
+                          <label className="field"><span className="lbl">6-digit code</span>
+                            <input data-testid="otp-code" value={code} onChange={(e) => setCode(e.target.value)} /></label>
+                          <button data-testid="verify-otp" onClick={verifyOtp} style={{ marginTop: 18 }}>Verify</button>
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+              </section>
+            )}
+            {quote?.available && token && (
+              <section className="panel">
+                <h2>4. Your details and the house rules</h2>
+                <label className="field" style={{ maxWidth: 360 }}><span className="lbl">Full name</span>
+                  <input data-testid="full-name" value={name} onChange={(e) => setName(e.target.value)} /></label>
+                {docs && (
+                  <details className="doc-box" open>
+                    <summary>House rules ({docs.HOUSE_RULES.version}) and terms ({docs.TERMS.version})</summary>
+                    <div className="doc" data-testid="house-rules-text" dangerouslySetInnerHTML={{ __html: marked.parse(docs.HOUSE_RULES.rendered ?? '', { async: false }) as string }} />
+                    <div className="doc" dangerouslySetInnerHTML={{ __html: marked.parse(docs.TERMS.rendered ?? '', { async: false }) as string }} />
+                  </details>
+                )}
+                <label className="row" style={{ margin: '12px 0' }}>
+                  <input type="checkbox" data-testid="accept-terms" checked={accept} onChange={(e) => setAccept(e.target.checked)} />
+                  I accept the terms and house rules, and I have read the privacy notice.
+                </label>
+                <button data-testid="hold-dates" disabled={!accept || name.trim().length < 2} onClick={createHold}>
+                  Hold these dates for 10 minutes
+                </button>
+              </section>
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  )
+}

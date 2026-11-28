@@ -1,0 +1,118 @@
+// Booking list and detail for staff, plus repeated-expired-hold visibility (A5.10).
+import { useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { fmtDate } from '../booking'
+import { ErrorPanel, Page, fmtDateTime, inr, useApi } from '../ui'
+
+type Row = {
+  reference: string; status: string; channel: string; check_in: string; check_out: string; guest_count: number
+  total_amount: number; customer: string; mobile: string; mobile_verified: boolean; rooms: string
+  hold_expires_at: string | null; allocation_status: string; created_by: string | null; created_at: string
+}
+type Activity = { customer: string; mobile: string; expired_holds: number; active_holds: number; holds_total: number; last_hold_at: string }
+
+const statusBadge = (s: string) => <span className={`badge st-${s}`}>{s.replace('_', ' ')}</span>
+
+export function BookingList() {
+  const [status, setStatus] = useState('')
+  const { data, error } = useApi<Row[]>(`/api/staff/bookings${status ? `?status=${status}` : ''}`, [status])
+  const act = useApi<Activity[]>('/api/staff/hold-activity')
+  return (
+    <Page title="Bookings & holds" subtitle="Holds become bookings only after a verified payment (Phase 3). Expired holds release their rooms automatically.">
+      <div className="row" style={{ marginBottom: 12 }}>
+        <label className="field"><span className="lbl">Status</span>
+          <select data-testid="status-filter" value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="">All</option>
+            {['PENDING_PAYMENT', 'CONFIRMED', 'EXPIRED', 'CANCELLED'].map((s) => <option key={s} value={s}>{s}</option>)}
+          </select></label>
+      </div>
+      {error && <ErrorPanel error={error} />}
+      <div className="panel">
+        <table data-testid="booking-table">
+          <thead><tr><th>Reference</th><th>Status</th><th>Rooms</th><th>Stay</th><th>Guests</th><th>Total</th><th>Guest</th><th>Channel</th><th>Created by</th></tr></thead>
+          <tbody>
+            {data?.map((b) => (
+              <tr key={b.reference}>
+                <td><Link to={`/bookings/${b.reference}`}>{b.reference}</Link></td>
+                <td>{statusBadge(b.status)}</td><td>{b.rooms}</td>
+                <td>{fmtDate(b.check_in)} → {fmtDate(b.check_out)}</td><td>{b.guest_count}</td><td>{inr(b.total_amount)}</td>
+                <td>{b.customer}<br /><small>{b.mobile} {b.mobile_verified ? '✓ verified' : 'not verified'}</small></td>
+                <td>{b.channel}</td><td>{b.created_by ?? 'guest (web)'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="panel">
+        <h2>Hold activity (last 30 days)</h2>
+        <p className="subtitle">Customers who repeatedly let holds expire can keep rooms unavailable to others (A5.10).</p>
+        <table data-testid="hold-activity">
+          <thead><tr><th>Customer</th><th>Mobile</th><th>Expired holds</th><th>Active holds</th><th>All holds</th><th>Last hold</th></tr></thead>
+          <tbody>
+            {act.data?.map((a) => (
+              <tr key={a.mobile} className={a.expired_holds >= 2 ? 'flag' : ''}>
+                <td>{a.customer}</td><td>{a.mobile}</td><td>{a.expired_holds}</td><td>{a.active_holds}</td><td>{a.holds_total}</td><td>{fmtDateTime(a.last_hold_at)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Page>
+  )
+}
+
+type Detail = {
+  reference: string; status: string; channel: string; check_in: string; check_out: string; nights: number; whole_resort: boolean
+  rooms: { name: string }[]; guests: { total: number; adults: number; children: number }
+  allocation: { status: string; hold_expires_at: string | null; seconds_left: number }
+  price: { subtotal: number; tax: number; rounding_adjustment: number; total: number; non_refundable: number; price_list_as_of: string
+    lines: { service_date: string; description: string; quantity: number; unit_amount: number; line_total: number; tax_amount: number }[] }
+  payment: { state: string; amount_paid: number; amount_due: number; note: string }
+  terms_accepted: { document: string; version: string; accepted_by: string; via: string; at: string }[]
+  customer: { name: string; mobile: string; mobile_verified: boolean }
+  history: { old_status: string | null; new_status: string; change_reason: string; changed_at: string; by: string | null }[]
+}
+
+export function BookingDetail() {
+  const { reference } = useParams()
+  const { data, error } = useApi<Detail>(`/api/staff/bookings/${reference}`, [reference])
+  if (error) return <ErrorPanel error={error} />
+  if (!data) return null
+  const p = data.price
+  return (
+    <Page title={`Booking ${data.reference}`} subtitle={`${data.whole_resort ? 'Whole resort' : data.rooms.map((r) => r.name).join(' + ')} · ${fmtDate(data.check_in)} → ${fmtDate(data.check_out)} · ${data.nights} night(s)`}>
+      <div className="cards" data-testid="booking-detail">
+        <div className="card"><div className="k">Status</div><div className="v" data-testid="detail-status">{statusBadge(data.status)}</div></div>
+        <div className="card"><div className="k">Rooms</div><div className="v">{data.allocation.status}</div></div>
+        <div className="card"><div className="k">Total</div><div className="v" data-testid="detail-total">{inr(p.total)}</div></div>
+        <div className="card"><div className="k">Payment</div><div className="v">{data.payment.state.replace('_', ' ')}</div></div>
+        <div className="card"><div className="k">Guest</div><div className="v" style={{ fontSize: '1rem' }}>{data.customer.name}<br /><small>{data.customer.mobile} · {data.customer.mobile_verified ? 'verified' : 'not verified'}</small></div></div>
+      </div>
+      <div className="panel">
+        <h2>Price snapshot</h2>
+        <p className="subtitle">Kept as recorded; later price-list changes do not alter it (A9). Price list as of {fmtDateTime(p.price_list_as_of)}.</p>
+        <table data-testid="detail-lines">
+          <thead><tr><th>Night</th><th>Item</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Amount</th><th className="num">Tax</th></tr></thead>
+          <tbody>{p.lines.map((l, i) => (
+            <tr key={i}><td>{fmtDate(l.service_date)}</td><td>{l.description}</td><td className="num">{l.quantity}</td>
+              <td className="num">{inr(l.unit_amount)}</td><td className="num">{inr(l.line_total)}</td><td className="num">{inr(l.tax_amount)}</td></tr>
+          ))}</tbody>
+          <tfoot>
+            <tr><td colSpan={4}>Subtotal</td><td className="num">{inr(p.subtotal)}</td><td /></tr>
+            <tr><td colSpan={4}>Tax</td><td className="num">{inr(p.tax)}</td><td /></tr>
+            <tr><td colSpan={4}>Rounding</td><td className="num">{inr(p.rounding_adjustment)}</td><td /></tr>
+            <tr className="total"><td colSpan={4}>Total</td><td className="num">{inr(p.total)}</td><td /></tr>
+          </tfoot>
+        </table>
+      </div>
+      <div className="panel">
+        <h2>Terms accepted</h2>
+        <ul>{data.terms_accepted.map((t) => <li key={t.document}>{t.document} {t.version} — {t.accepted_by} via {t.via}, {fmtDateTime(t.at)}</li>)}</ul>
+        <h2>Status history</h2>
+        <ul data-testid="detail-history">{data.history.map((h, i) => (
+          <li key={i}>{fmtDateTime(h.changed_at)}: {h.old_status ?? '—'} → {h.new_status} ({h.change_reason}{h.by ? `, ${h.by}` : ''})</li>
+        ))}</ul>
+      </div>
+    </Page>
+  )
+}

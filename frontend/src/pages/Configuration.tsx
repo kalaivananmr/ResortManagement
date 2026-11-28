@@ -1,0 +1,236 @@
+import { useEffect, useState } from 'react'
+import { ApiError, send } from '../api'
+import { ErrorPanel, Page, useApi } from '../ui'
+
+type Kind = 'int' | 'money' | 'time' | 'bool' | 'select' | 'text'
+type F = { key: string; label: string; kind: Kind; options?: string[]; help?: string; required?: boolean; decision?: string }
+
+const SECTIONS: { title: string; fields: F[] }[] = [
+  {
+    title: 'Occupancy and guests (A4)',
+    fields: [
+      { key: 'max_total_guests', label: 'Maximum total guests', kind: 'int', required: true },
+      { key: 'max_adults', label: 'Maximum adults', kind: 'int' },
+      { key: 'max_children', label: 'Maximum children', kind: 'int' },
+      { key: 'min_total_guests', label: 'Minimum total guests', kind: 'int' },
+      { key: 'standard_guest_count', label: 'Whole-resort standard occupancy', kind: 'int', help: 'Guests included in the whole-resort rate. Empty = sum of the rooms (set per room under Rooms & pricing)' },
+      { key: 'child_max_age', label: 'Child maximum age (years)', kind: 'int', required: true, help: 'Age ≤ this is a child; older is an adult' },
+    ],
+  },
+  {
+    title: 'Check-in, check-out and holds (A2)',
+    fields: [
+      { key: 'check_in_time', label: 'Check-in time', kind: 'time', required: true },
+      { key: 'check_out_time', label: 'Check-out time', kind: 'time', required: true },
+      { key: 'hold_duration_minutes', label: 'Self-service hold (minutes)', kind: 'int', required: true },
+      { key: 'max_active_holds_per_customer', label: 'Max active holds per customer', kind: 'int', required: true },
+    ],
+  },
+  {
+    title: 'Stay and booking-window rules (A5.8)',
+    fields: [
+      { key: 'min_nights', label: 'Minimum nights', kind: 'int' },
+      { key: 'max_nights', label: 'Maximum nights', kind: 'int' },
+      { key: 'max_advance_booking_days', label: 'Book up to (days ahead)', kind: 'int' },
+      { key: 'same_day_booking_cutoff', label: 'Same-day booking cut-off', kind: 'time' },
+    ],
+  },
+  {
+    title: 'Payments (A6)',
+    fields: [
+      { key: 'advance_amount', label: 'Advance amount (₹, non-refundable)', kind: 'money', required: true },
+      { key: 'payment_link_validity_minutes', label: 'Payment link validity (minutes)', kind: 'int', help: 'Allowed 15 – 1440 (1 day)' },
+      { key: 'balance_deadline_type', label: 'Balance deadline type', kind: 'select', options: ['IMMEDIATE', 'HOURS_BEFORE_CHECKIN', 'DAYS_BEFORE_CHECKIN', 'CUSTOM'], decision: 'Open item 3' },
+      { key: 'balance_deadline_value', label: 'Balance deadline value', kind: 'int', decision: 'Open item 3' },
+      { key: 'rounding_rule', label: 'Money rounding rule', kind: 'select', options: ['NEAREST_10', 'NEAREST_1', 'NONE'], help: 'Decided (D-28): total rounded to the nearest ₹10' },
+      { key: 'food_selection_cutoff_hours', label: 'Food selection cut-off (hours before check-in)', kind: 'int', required: true },
+    ],
+  },
+  {
+    title: 'Extra guests and quotes (item 9, A9.2)',
+    fields: [
+      { key: 'children_count_in_standard', label: 'Children use standard places', kind: 'bool', help: 'If off, every child pays the extra-child charge' },
+      { key: 'free_child_max_age', label: 'Children free up to age', kind: 'int', help: 'Empty = no free age' },
+      { key: 'quote_validity_minutes', label: 'Quote valid for (minutes)', kind: 'int', required: true },
+    ],
+  },
+  {
+    title: 'OTP and hold-abuse limits (A5.5, A5.10)',
+    fields: [
+      { key: 'otp_validity_minutes', label: 'OTP valid for (minutes)', kind: 'int', required: true },
+      { key: 'otp_max_attempts', label: 'OTP attempts allowed', kind: 'int', required: true },
+      { key: 'otp_requests_per_mobile_per_hour', label: 'OTP requests per number per hour', kind: 'int', required: true },
+      { key: 'otp_requests_per_ip_per_hour', label: 'OTP requests per network per hour', kind: 'int', required: true },
+      { key: 'holds_per_customer_per_day', label: 'Holds per customer per 24 h', kind: 'int', help: 'Empty = no limit' },
+      { key: 'holds_per_ip_per_hour', label: 'Holds per network per hour', kind: 'int', help: 'Empty = no limit' },
+    ],
+  },
+  {
+    title: 'Date change (A5.6, Administrator only)',
+    fields: [
+      { key: 'max_date_changes', label: 'Maximum date changes', kind: 'int', help: 'Empty = date changes disabled' },
+      { key: 'date_change_cutoff_hours', label: 'Change cut-off (hours before check-in)', kind: 'int', help: 'Empty = no cut-off' },
+      { key: 'date_change_fee_type', label: 'Change fee type', kind: 'select', options: ['NONE', 'FIXED', 'PERCENT'], required: true },
+      { key: 'date_change_fee_value', label: 'Change fee value', kind: 'money', required: true },
+      { key: 'refund_lower_date_change_cost', label: 'Refund a lower cost', kind: 'bool' },
+      { key: 'date_change_horizon_value', label: 'Horizon value', kind: 'int' },
+      { key: 'date_change_horizon_unit', label: 'Horizon unit', kind: 'select', options: ['WEEKS', 'MONTHS'] },
+      { key: 'date_change_rate_basis', label: 'Rate basis', kind: 'select', options: ['ORIGINAL_RATE_CARD', 'ORIGINAL_AVERAGE'], required: true },
+    ],
+  },
+  {
+    title: 'House-rules values (A5.12)',
+    fields: [
+      { key: 'visitor_hours_start', label: 'Visitor hours start', kind: 'time' },
+      { key: 'visitor_hours_end', label: 'Visitor hours end', kind: 'time' },
+      { key: 'quiet_hours_start', label: 'Quiet hours start', kind: 'time' },
+      { key: 'quiet_hours_end', label: 'Quiet hours end', kind: 'time' },
+      { key: 'pool_hours_start', label: 'Pool hours start', kind: 'time' },
+      { key: 'pool_hours_end', label: 'Pool hours end', kind: 'time' },
+      { key: 'pool_child_supervision_age', label: 'Pool supervision age', kind: 'int' },
+      { key: 'smoking_cleaning_fee', label: 'Smoking cleaning fee (₹)', kind: 'money' },
+      { key: 'outside_alcohol_policy', label: 'Outside alcohol', kind: 'select', options: ['PRIVATE_ROOMS_ONLY', 'NOT_PERMITTED'] },
+      { key: 'pet_policy', label: 'Pets', kind: 'select', options: ['NOT_PERMITTED', 'PET_FRIENDLY_ROOMS'] },
+    ],
+  },
+]
+const ALL = SECTIONS.flatMap((s) => s.fields)
+
+type Cfg = Record<string, unknown> & { id: number; effective_from: string; effective_to: string | null }
+type Resp = { current_id: number; versions: Cfg[] }
+
+const toForm = (c: Cfg) =>
+  Object.fromEntries(
+    ALL.map((f) => {
+      const v = c[f.key]
+      if (v === null || v === undefined) return [f.key, f.kind === 'bool' ? false : '']
+      if (f.kind === 'time') return [f.key, String(v).slice(0, 5)]
+      return [f.key, f.kind === 'bool' ? Boolean(v) : String(v)]
+    }),
+  ) as Record<string, string | boolean>
+
+const toBody = (form: Record<string, string | boolean>) =>
+  Object.fromEntries(
+    ALL.map((f) => {
+      const v = form[f.key]
+      if (f.kind === 'bool') return [f.key, Boolean(v)]
+      if (v === '' || v === undefined) return [f.key, null]
+      if (f.kind === 'int') return [f.key, Number(v)]
+      if (f.kind === 'money') return [f.key, String(v)]
+      return [f.key, v]
+    }),
+  )
+
+export default function Configuration() {
+  const { data, error, reload } = useApi<Resp>('/api/admin/configuration')
+  const [form, setForm] = useState<Record<string, string | boolean>>({})
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [newFrom, setNewFrom] = useState('')
+  const [closePrev, setClosePrev] = useState(true)
+  const current = data?.versions.find((v) => v.id === data.current_id)
+
+  useEffect(() => {
+    if (current) setForm(toForm(current))
+  }, [current?.id, data]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (error) return <Page title="Resort configuration"><ErrorPanel error={error} /></Page>
+  if (!data || !current) return null
+
+  const save = async () => {
+    setMsg(null)
+    try {
+      await send('PUT', `/api/admin/configuration/${current.id}`, toBody(form))
+      setMsg({ ok: true, text: 'Configuration saved. The change is recorded in the audit log.' })
+      reload()
+    } catch (e) {
+      setMsg({ ok: false, text: (e as ApiError).message })
+    }
+  }
+  const createVersion = async () => {
+    setMsg(null)
+    try {
+      const v = await send<Cfg>('POST', '/api/admin/configuration', {
+        effective_from: newFrom,
+        close_previous: closePrev,
+        values: toBody(form),
+      })
+      setMsg({ ok: true, text: `Version #${v.id} created, effective from ${v.effective_from}.` })
+      reload()
+    } catch (e) {
+      setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` })
+    }
+  }
+
+  return (
+    <Page
+      title="Resort configuration"
+      subtitle={`Editing version #${current.id} (effective from ${current.effective_from}${current.effective_to ? ` to ${current.effective_to}` : ''}). Fields shaded yellow wait for a business decision.`}
+    >
+      {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="config-message">{msg.text}</div>}
+      <div className="panel">
+        {SECTIONS.map((s) => (
+          <div key={s.title}>
+            <h3>{s.title}</h3>
+            <div className="grid">
+              {s.fields.map((f) => (
+                <label className="field" key={f.key}>
+                  <span className="lbl">{f.label}{f.required ? ' *' : ''}</span>
+                  {f.kind === 'select' ? (
+                    <select id={f.key} data-testid={`cfg-${f.key}`} className={f.decision && !form[f.key] ? 'pending' : ''}
+                      value={String(form[f.key] ?? '')} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })}>
+                      {!f.required && <option value="">— not set —</option>}
+                      {f.options!.map((o) => <option key={o} value={o}>{o}</option>)}
+                    </select>
+                  ) : f.kind === 'bool' ? (
+                    <input type="checkbox" id={f.key} data-testid={`cfg-${f.key}`} checked={Boolean(form[f.key])}
+                      onChange={(e) => setForm({ ...form, [f.key]: e.target.checked })} style={{ width: 20 }} />
+                  ) : (
+                    <input id={f.key} data-testid={`cfg-${f.key}`}
+                      type={f.kind === 'time' ? 'time' : f.kind === 'text' ? 'text' : 'number'}
+                      step={f.kind === 'money' ? '0.01' : '1'}
+                      className={f.decision && !form[f.key] ? 'pending' : ''}
+                      value={String(form[f.key] ?? '')} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} />
+                  )}
+                  {(f.help || f.decision) && <small>{f.decision ? `Pending decision: ${f.decision}. ` : ''}{f.help ?? ''}</small>}
+                </label>
+              ))}
+            </div>
+          </div>
+        ))}
+        <div className="row" style={{ marginTop: 20 }}>
+          <button data-testid="save-config" onClick={save}>Save changes to version #{current.id}</button>
+          <button className="secondary" onClick={() => setForm(toForm(current))}>Discard edits</button>
+        </div>
+      </div>
+
+      <div className="panel">
+        <h2>Effective-dated versions</h2>
+        <table data-testid="config-versions">
+          <thead><tr><th>#</th><th>Effective from</th><th>Effective to</th><th>Max guests</th><th>Child ≤</th><th>Link validity</th><th>Status</th></tr></thead>
+          <tbody>
+            {data.versions.map((v) => (
+              <tr key={v.id} className={v.id === data.current_id ? 'current' : ''}>
+                <td>{v.id}</td><td>{v.effective_from}</td><td>{v.effective_to ?? 'open-ended'}</td>
+                <td>{String(v.max_total_guests)}</td><td>{String(v.child_max_age)}</td>
+                <td>{v.payment_link_validity_minutes ? `${v.payment_link_validity_minutes} min` : 'links off'}</td>
+                <td>{v.id === data.current_id ? <span className="badge brand">In effect</span> : v.effective_from > current.effective_from ? 'Future' : 'Past'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <h3>Create a new version from the values above</h3>
+        <div className="row">
+          <label className="field">
+            <span className="lbl">Effective from</span>
+            <input type="date" data-testid="new-version-from" value={newFrom} onChange={(e) => setNewFrom(e.target.value)} />
+          </label>
+          <label className="row" style={{ marginTop: 18 }}>
+            <input type="checkbox" data-testid="close-previous" checked={closePrev} onChange={(e) => setClosePrev(e.target.checked)} />
+            Close the previous period the day before
+          </label>
+          <button data-testid="create-version" disabled={!newFrom} onClick={createVersion} style={{ marginTop: 18 }}>Create version</button>
+        </div>
+      </div>
+    </Page>
+  )
+}

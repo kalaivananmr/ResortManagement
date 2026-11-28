@@ -1,0 +1,196 @@
+"""Seed reference and test data for a Phase 1 environment.
+
+    python -m app.seed            # idempotent: creates missing rows only
+    python -m app.seed --reset    # TEST ENVIRONMENTS ONLY: wipes Phase 1 data first
+
+Runs as the migration role. Configuration values marked TEST DATA are
+placeholders for a test environment, not business decisions; values for open
+decisions are left NULL (feature off) as required by spec C2.
+"""
+import sys
+from datetime import date, datetime, time, timezone
+from decimal import Decimal
+from pathlib import Path
+
+from sqlalchemy import create_engine, text
+
+from app.config import settings
+
+ROLES = {
+    "GUEST": "Guest (customer)",
+    "RESERVATIONS": "Resort employee - Reservations",
+    "FRONT_DESK": "Resort employee - Front desk",
+    "ACCOUNTS": "Resort employee - Accounts",
+    "ADMIN": "Administrator",
+}
+
+GUEST_PERMS = ["booking.create_first", "booking.view_own", "booking.request_change", "payment.pay",
+               "terms.accept", "occupancy.check"]
+EMPLOYEE_PERMS = ["occupancy.check", "terms.accept", "booking.create_on_behalf", "booking.view_all",
+                  "booking.amend", "booking.cancel_on_behalf", "booking.resort_cancel", "booking.check_in_out",
+                  "date_block.manage", "payment_link.manage", "payment.record_offline",
+                  "payment.verify_offline", "refund.process", "refund.approve", "food.override_deadline",
+                  "enquiry.manage", "reports.view"]
+ADMIN_ONLY = ["booking.change_dates", "config.manage", "terms.manage", "users.manage", "audit.view"]
+
+ROLE_PERMS = {
+    "GUEST": GUEST_PERMS,
+    "RESERVATIONS": EMPLOYEE_PERMS,
+    "FRONT_DESK": EMPLOYEE_PERMS,
+    "ACCOUNTS": EMPLOYEE_PERMS,
+    "ADMIN": EMPLOYEE_PERMS + ADMIN_ONLY,
+}
+
+CONFIG_V1 = dict(
+    effective_from=date(2026, 11, 1),
+    check_in_time=time(12, 0), check_out_time=time(11, 0),          # A2 (decided)
+    max_total_guests=12, max_adults=10, max_children=6,              # TEST DATA (admin-set)
+    advance_amount=Decimal("1000.00"),                               # A3 #4 initial value
+    hold_duration_minutes=10,                                        # A3 #10
+    food_selection_cutoff_hours=24,                                  # TEST DATA (open item 7)
+    child_max_age=12,                                                # A4 (decided)
+    min_nights=1, max_nights=14, max_advance_booking_days=365,       # TEST DATA (A5.8 admin-set)
+    same_day_booking_cutoff=time(18, 0),                             # TEST DATA
+    max_active_holds_per_customer=1,                                 # A5.10 proposed default
+    payment_link_validity_minutes=60,                                # TEST DATA (15..1440)
+    date_change_fee_type="NONE", date_change_fee_value=Decimal("0"),
+    refund_lower_date_change_cost=False, date_change_rate_basis="ORIGINAL_RATE_CARD",
+    visitor_hours_start=time(9, 0), visitor_hours_end=time(20, 0),   # A5.12 examples
+    quiet_hours_start=time(22, 0), quiet_hours_end=time(7, 0),
+    pool_hours_start=time(7, 0), pool_hours_end=time(20, 0),
+    pool_child_supervision_age=12, smoking_cleaning_fee=Decimal("3000.00"),
+    outside_alcohol_policy="PRIVATE_ROOMS_ONLY", pet_policy="NOT_PERMITTED",
+    # Phase 2 decisions of 28 Nov 2026 (docs/decisions.md):
+    rounding_rule="NEAREST_10",                                      # D-28 decided: nearest Rs 10
+    children_count_in_standard=True, free_child_max_age=5,           # TEST DATA (item 9 admin-set)
+    quote_validity_minutes=30, otp_validity_minutes=5, otp_max_attempts=5,
+    otp_requests_per_mobile_per_hour=5, otp_requests_per_ip_per_hour=50,
+    holds_per_customer_per_day=5, holds_per_ip_per_hour=50,          # TEST DATA (A5.10 admin-set)
+    # Still open and left NULL: balance deadline (item 3), max_date_changes / horizon
+    # (date change off until set). standard_guest_count NULL = sum of the rooms' standard counts.
+)
+
+# ---- Phase 2 TEST DATA: rooms and price list (admin-set; values are examples, not decisions) ----
+ROOMS = [  # code, name, max guests, standard guests
+    ("R1", "Room 1", 4, 2),
+    ("R2", "Room 2", 4, 2),
+    ("R3", "Room 3", 4, 2),
+]
+PRICE_FROM = date(2026, 11, 1)
+PRICE_RECORDED = datetime(2026, 11, 1, tzinfo=timezone.utc)
+FESTIVAL = ("FESTIVAL", "Christmas & New Year", date(2026, 12, 24), date(2027, 1, 1))
+ROOM_RATES = [  # rule name, type, priority, rate, min nights
+    ("Room weekday", "WEEKDAY", 10, "4000", None),
+    ("Room weekend", "WEEKEND", 20, "5000", None),
+    ("Room festival", "SPECIAL_DATE", 50, "6500", 2),
+]
+WHOLE_RATES = [
+    ("Whole resort weekday", "WEEKDAY", 10, "11000", None),
+    ("Whole resort weekend", "WEEKEND", 20, "14000", None),
+    ("Whole resort festival", "SPECIAL_DATE", 50, "18000", 2),
+]
+GUEST_CHARGES = [("Extra adult per night", "ADULT", "750"), ("Extra child per night", "CHILD", "350")]
+# GST on accommodation by value per room per night (to be confirmed by the accountant, open item 8).
+TAXES = [  # name, rate, band min, band max
+    ("CGST", "2.5", "0", "7500"), ("SGST", "2.5", "0", "7500"),
+    ("CGST", "9", "7500.01", None), ("SGST", "9", "7500.01", None),
+]
+
+TERMS_V1 = """# Terms and Conditions - {{resort_name}} (DRAFT v1)
+
+*Placeholder text for the test environment. The final wording is to be supplied by the business.*
+
+1. Rooms can be booked separately, or the whole resort can be booked together. Check-in is from {{check_in_time}} and check-out is by {{check_out_time}}.
+2. A booking is confirmed only after the payment is verified by the resort.
+3. The advance payment is non-refundable. Cancellations follow the cancellation policy shown at booking.
+4. Guests must follow the house rules.
+"""
+
+PRIVACY_V1 = """# Privacy Notice - {{resort_name}} (DRAFT v1)
+
+*Placeholder text for the test environment, to be confirmed with legal advice (A20, DPDP Act 2023).*
+
+We collect your name, mobile number, email and guest details only to manage your booking and meet legal
+obligations. You can ask to see, correct or delete your data by contacting the resort.
+"""
+
+
+def main(reset: bool) -> None:
+    eng = create_engine(settings.migration_database_url)
+    with eng.begin() as c:
+        c.execute(text("SET search_path TO resort_app, public"))
+        if reset:
+            c.execute(text("TRUNCATE audit_logs, terms_versions, resort_configuration, user_roles, users, "
+                           "role_permissions, roles, resorts RESTART IDENTITY CASCADE"))
+        rid = c.execute(text("SELECT id FROM resorts WHERE code = :c"), {"c": settings.resort_code}).scalar()
+        if rid is None:
+            rid = c.execute(text("INSERT INTO resorts (name, code, timezone) VALUES "
+                                 "('Lakshmi Resort', :c, 'Asia/Kolkata') RETURNING id"),
+                            {"c": settings.resort_code}).scalar()
+        for code, name in ROLES.items():
+            c.execute(text("INSERT INTO roles (resort_id, role_code, role_name) VALUES (:r, :c, :n) "
+                           "ON CONFLICT (resort_id, role_code) DO NOTHING"), {"r": rid, "c": code, "n": name})
+            for p in ROLE_PERMS[code]:
+                c.execute(text(
+                    "INSERT INTO role_permissions (role_id, permission_id) "
+                    "SELECT r.id, p.id FROM roles r, permissions p "
+                    "WHERE r.resort_id = :r AND r.role_code = :c AND p.permission_code = :p "
+                    "ON CONFLICT DO NOTHING"), {"r": rid, "c": code, "p": p})
+        if not c.execute(text("SELECT 1 FROM resort_configuration WHERE resort_id = :r"), {"r": rid}).first():
+            cols = ", ".join(CONFIG_V1)
+            vals = ", ".join(f":{k}" for k in CONFIG_V1)
+            c.execute(text(f"INSERT INTO resort_configuration (resort_id, {cols}) VALUES (:resort_id, {vals})"),
+                      {"resort_id": rid, **CONFIG_V1})
+        house_rules = (Path(__file__).parent / "seed_data" / "house_rules_v1.md").read_text(encoding="utf-8")
+        eff = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        for doc, content in (("TERMS", TERMS_V1), ("HOUSE_RULES", house_rules), ("PRIVACY_NOTICE", PRIVACY_V1)):
+            c.execute(text("INSERT INTO terms_versions (resort_id, document_type, version_label, content, "
+                           "effective_from) VALUES (:r, :d, 'v1', :t, :e) "
+                           "ON CONFLICT (resort_id, document_type, version_label) DO NOTHING"),
+                      {"r": rid, "d": doc, "t": content, "e": eff})
+        seed_phase2(c, rid)
+        c.execute(text("INSERT INTO audit_logs (resort_id, entity_name, entity_id, action, after_data) "
+                       "VALUES (:r, 'system', 'seed', 'SEED', CAST(:a AS jsonb))"),
+                  {"r": rid, "a": '{"note": "Phase 1-2 seed data loaded", "reset": %s}' % str(reset).lower()})
+    print(f"Seed complete for resort {settings.resort_code} (reset={reset})")
+
+
+def seed_phase2(c, rid: int) -> None:
+    """Rooms, price list, extra-guest charges and taxes (created only if missing)."""
+    if c.execute(text("SELECT 1 FROM rooms WHERE resort_id = :r"), {"r": rid}).first():
+        return
+    room_ids = []
+    for i, (code, name, mx, std) in enumerate(ROOMS, start=1):
+        room_ids.append(c.execute(text(
+            "INSERT INTO rooms (resort_id, room_code, room_name, max_guests, standard_guest_count, sort_order) "
+            "VALUES (:r, :c, :n, :m, :s, :o) RETURNING id"),
+            {"r": rid, "c": code, "n": name, "m": mx, "s": std, "o": i}).scalar())
+    sd = c.execute(text("INSERT INTO special_dates (resort_id, date_type, label, start_date, end_date, recorded_at) "
+                        "VALUES (:r, :t, :l, :a, :b, :rec) RETURNING id"),
+                   {"r": rid, "t": FESTIVAL[0], "l": FESTIVAL[1], "a": FESTIVAL[2], "b": FESTIVAL[3],
+                    "rec": PRICE_RECORDED}).scalar()
+    ins = text("INSERT INTO pricing_rules (resort_id, rule_name, rule_type, priority, valid_from, nightly_rate, "
+               "special_date_id, min_nights, room_id, recorded_at) VALUES (:r, :n, :t, :p, :f, :rate, :sd, :mn, "
+               ":room, :rec)")
+    for room_id, (_code, name, _mx, _std) in zip(room_ids, ROOMS):
+        for rn, rt, pr, rate, mn in ROOM_RATES:
+            c.execute(ins, {"r": rid, "n": rn.replace("Room", name), "t": rt, "p": pr, "f": PRICE_FROM,
+                            "rate": Decimal(rate), "sd": sd if rt == "SPECIAL_DATE" else None, "mn": mn,
+                            "room": room_id, "rec": PRICE_RECORDED})
+    for rn, rt, pr, rate, mn in WHOLE_RATES:
+        c.execute(ins, {"r": rid, "n": rn, "t": rt, "p": pr, "f": PRICE_FROM, "rate": Decimal(rate),
+                        "sd": sd if rt == "SPECIAL_DATE" else None, "mn": mn, "room": None, "rec": PRICE_RECORDED})
+    for rn, gt, amt in GUEST_CHARGES:
+        c.execute(text("INSERT INTO guest_charge_rules (resort_id, rule_name, guest_type, charge_per_guest, "
+                       "valid_from, recorded_at) VALUES (:r, :n, :g, :a, :f, :rec)"),
+                  {"r": rid, "n": rn, "g": gt, "a": Decimal(amt), "f": PRICE_FROM, "rec": PRICE_RECORDED})
+    for name, rate, lo, hi in TAXES:
+        c.execute(text("INSERT INTO tax_rules (resort_id, tax_name, tax_rate, calculation_mode, applies_to, "
+                       "valid_from, taxable_value_min, taxable_value_max, sac_code) VALUES "
+                       "(:r, :n, :rate, 'EXCLUSIVE', 'ALL', :f, :lo, :hi, '996311')"),
+                  {"r": rid, "n": name, "rate": Decimal(rate), "f": PRICE_FROM, "lo": Decimal(lo),
+                   "hi": Decimal(hi) if hi else None})
+
+
+if __name__ == "__main__":
+    main(reset="--reset" in sys.argv)

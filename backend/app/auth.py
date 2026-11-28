@@ -1,0 +1,150 @@
+"""Authentication and authorisation.
+
+* Identity: OIDC access tokens issued by Keycloak (B3.3). Staff MFA (TOTP) is
+  enforced by the identity provider; passwords never reach this service (B6.4).
+* Authorisation: realm roles from the token are synchronised to `user_roles`;
+  permissions come from `role_permissions` in the database (B6.12.4), so the
+  permission matrix is data, not code.
+"""
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from functools import lru_cache
+
+import jwt
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.db import get_db
+from app.models import Permission, Resort, Role, RolePermission, User, UserRole
+
+EMPLOYEE_ROLES = {"RESERVATIONS", "FRONT_DESK", "ACCOUNTS", "ADMIN"}
+
+
+@dataclass
+class CurrentUser:
+    user_id: int
+    resort_id: int
+    subject: str
+    username: str
+    display_name: str
+    email: str | None
+    roles: set[str] = field(default_factory=set)
+    permissions: set[str] = field(default_factory=set)
+
+    @property
+    def is_employee(self) -> bool:
+        return bool(self.roles & EMPLOYEE_ROLES)
+
+
+@lru_cache(maxsize=1)
+def _jwks_client() -> jwt.PyJWKClient:
+    return jwt.PyJWKClient(settings.jwks_url, cache_keys=True, lifespan=600)
+
+
+def decode_token(token: str) -> dict:
+    try:
+        key = _jwks_client().get_signing_key_from_jwt(token).key
+        claims = jwt.decode(
+            token,
+            key,
+            algorithms=["RS256"],
+            issuer=settings.oidc_issuer,
+            options={"verify_aud": False, "require": ["exp", "iat", "sub", "iss"]},
+            leeway=10,
+        )
+    except jwt.PyJWTError as exc:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, f"Invalid token: {exc}") from exc
+    if claims.get("azp") != settings.oidc_client_id:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token was not issued to this application")
+    return claims
+
+
+def get_resort(db: Session) -> Resort:
+    resort = db.scalar(select(Resort).where(Resort.code == settings.resort_code))
+    if resort is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Resort is not set up; run the seed command")
+    return resort
+
+
+def _sync_user(db: Session, resort: Resort, claims: dict) -> CurrentUser:
+    subject = claims["sub"]
+    display = claims.get("name") or claims.get("preferred_username") or subject
+    user = db.scalar(
+        select(User).where(User.resort_id == resort.id, User.identity_provider_subject == subject)
+    )
+    if user is None:
+        user = User(
+            resort_id=resort.id,
+            identity_provider_subject=subject,
+            display_name=display,
+            email=claims.get("email"),
+            is_active=True,
+            created_at=datetime.now(timezone.utc),
+        )
+        db.add(user)
+        db.flush()
+    elif user.display_name != display or user.email != claims.get("email"):
+        user.display_name, user.email = display, claims.get("email")
+    if not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "User account is deactivated")
+
+    token_roles = set(claims.get("realm_access", {}).get("roles", []))
+    roles = db.scalars(select(Role).where(Role.resort_id == resort.id)).all()
+    wanted = {r.id for r in roles if r.role_code in token_roles}
+    current = set(db.scalars(select(UserRole.role_id).where(UserRole.user_id == user.id)).all())
+    for rid in wanted - current:
+        db.add(UserRole(user_id=user.id, role_id=rid))
+    for rid in current - wanted:
+        db.query(UserRole).filter_by(user_id=user.id, role_id=rid).delete()
+    db.flush()
+
+    perms = set(
+        db.scalars(
+            select(Permission.permission_code)
+            .join(RolePermission, RolePermission.permission_id == Permission.id)
+            .where(RolePermission.role_id.in_(wanted or {-1}))
+        ).all()
+    )
+    return CurrentUser(
+        user_id=user.id,
+        resort_id=resort.id,
+        subject=subject,
+        username=claims.get("preferred_username", subject),
+        display_name=display,
+        email=claims.get("email"),
+        roles={r.role_code for r in roles if r.id in wanted},
+        permissions=perms,
+    )
+
+
+def get_current_user(request: Request, db: Session = Depends(get_db)) -> CurrentUser:
+    auth = request.headers.get("Authorization", "")
+    if not auth.lower().startswith("bearer "):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing bearer token")
+    claims = decode_token(auth[7:].strip())
+    user = _sync_user(db, get_resort(db), claims)
+    request.state.user = user
+    return user
+
+
+def require_permission(code: str):
+    def checker(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+        if code not in user.permissions:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, f"Permission '{code}' required")
+        return user
+
+    return checker
+
+
+def require_employee(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if not user.is_employee:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Resort employee role required")
+    return user
+
+
+def require_admin(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if "ADMIN" not in user.roles:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator role required")
+    return user

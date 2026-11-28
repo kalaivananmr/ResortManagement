@@ -1,0 +1,34 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Runtime role: no table ownership, cannot bypass constraints (B10).
+    database_url: str = "postgresql+psycopg://resort_app_runtime:runtime_dev_pw@localhost:55433/resort"
+    # Migration role: used only by Alembic and the seed command.
+    migration_database_url: str = "postgresql+psycopg://resort_migrator:migrator_dev_pw@localhost:55433/resort"
+
+    oidc_issuer: str = "http://localhost:8180/realms/lakshmi-resort"
+    oidc_jwks_url: str = ""  # defaults to {issuer}/protocol/openid-connect/certs
+    oidc_client_id: str = "resort-web"
+
+    resort_code: str = "LAKSHMI"
+    cors_origins: str = "http://localhost:5180"
+
+    # Guest verification (A5.5, D-16 decided: OTP only, no customer login account).
+    # Secrets below are development defaults; production values come from the environment.
+    guest_token_secret: str = "dev-only-guest-token-secret-change-me-32b"
+    otp_hmac_secret: str = "dev-only-otp-hmac-secret-change-me-32bytes"
+    guest_token_minutes: int = 30
+    sms_provider: str = "dummy"        # no SMS provider chosen yet: the dummy sender logs instead of sending
+    otp_dev_echo: bool = False         # TEST ENVIRONMENTS ONLY: return the code in the API response
+
+    hold_expiry_interval_seconds: int = 30  # B8.10: expire holds every 30-60 s
+
+    @property
+    def jwks_url(self) -> str:
+        return self.oidc_jwks_url or f"{self.oidc_issuer}/protocol/openid-connect/certs"
+
+
+settings = Settings()
