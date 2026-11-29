@@ -170,7 +170,8 @@ def booking_view(db: Session, booking: Booking, staff: bool) -> dict:
     rooms = db.execute(text("SELECT r.id, r.room_code, r.room_name FROM resort_app.allocation_rooms ar "
                             "JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = :a "
                             "ORDER BY r.sort_order, r.id"), {"a": alloc.id}).all()
-    lines = db.scalars(select(BookingPriceLine).where(BookingPriceLine.booking_id == booking.id)
+    from app.models_booking import current_lines_filter
+    lines = db.scalars(select(BookingPriceLine).where(current_lines_filter(booking.id))
                        .order_by(BookingPriceLine.service_date, BookingPriceLine.id)).all()
     terms = db.execute(text("SELECT t.document_type, t.version_label, a.accepted_by, a.accepted_via::text, "
                             "a.accepted_at FROM resort_app.booking_terms_acceptance a JOIN resort_app.terms_versions t "

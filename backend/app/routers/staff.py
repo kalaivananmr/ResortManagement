@@ -38,6 +38,8 @@ def overview(db: Session = Depends(get_db), user: CurrentUser = Depends(require_
         open_items.append("Money rounding rule not set (D-28)")
     if cfg.max_date_changes is None:
         open_items.append("Date changes disabled until maximum changes is set")
+    if not open_items:
+        open_items.append("None: every setting needed so far has a value")
     if cfg.payment_link_validity_minutes is None:
         open_items.append("Payment links disabled until validity is set")
     today = config_service.resort_today(db, resort.id)
@@ -169,8 +171,12 @@ def _booking(db: Session, reference: str) -> Booking:
 
 
 def _staff_view(db: Session, b: Booking) -> dict:
+    from app.services import date_change
     return {**holds.booking_view(db, b, staff=True), "payment_detail": payments.payment_view(db, b),
-            "documents": invoices.for_booking(db, b)}
+            "documents": invoices.for_booking(db, b), "amendments": date_change.history(db, b),
+            "date_change_count": b.date_change_count, "cancelled_by": b.cancelled_by,
+            "cancellation_reason": b.cancellation_reason,
+            "policy": (b.cancellation_policy_snapshot or {})}
 
 
 class LinkIn(BaseModel):

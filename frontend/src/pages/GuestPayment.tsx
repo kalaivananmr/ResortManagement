@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { ApiError, api, get, send } from '../api'
 import { fmtDate } from '../booking'
 import { fmtDateTime, inr } from '../ui'
+import { GuestRequestForm } from './Changes'
 
 type Checkout =
   | { mode: 'redirect'; url: string; simulated?: boolean }
@@ -143,6 +144,7 @@ export function BookingStatusView({ reference }: { reference: string }) {
           <p className="subtitle">The tax invoice is issued at check-out.</p>
         </>
       )}
+      {token && s.status === 'CONFIRMED' && <GuestRequestForm reference={s.reference} token={token} />}
       <p><a href="/book">Make another booking</a></p>
     </div>
   )

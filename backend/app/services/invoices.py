@@ -61,7 +61,8 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
         raise HTTPException(409, f"Invoice {existing.document_number} already exists; print a duplicate instead")
     sel = seller(resort)
     cust = db.get(Customer, booking.customer_id)
-    lines = db.scalars(select(BookingPriceLine).where(BookingPriceLine.booking_id == booking.id)
+    from app.models_booking import current_lines_filter
+    lines = db.scalars(select(BookingPriceLine).where(current_lines_filter(booking.id))
                        .order_by(BookingPriceLine.service_date, BookingPriceLine.id)).all()
     taxes: dict[tuple, dict] = defaultdict(lambda: {"taxable": Decimal(0), "amount": Decimal(0)})
     for ln in lines:

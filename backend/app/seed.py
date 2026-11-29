@@ -55,7 +55,7 @@ CONFIG_V1 = dict(
     same_day_booking_cutoff=time(18, 0),                             # TEST DATA
     max_active_holds_per_customer=1,                                 # A5.10 proposed default
     payment_link_validity_minutes=60,                                # TEST DATA (15..1440)
-    date_change_fee_type="NONE", date_change_fee_value=Decimal("0"),
+    date_change_fee_type="FIXED", date_change_fee_value=Decimal("500"),             # TEST DATA (D-17a admin-set)
     refund_lower_date_change_cost=False, date_change_rate_basis="ORIGINAL_RATE_CARD",
     visitor_hours_start=time(9, 0), visitor_hours_end=time(20, 0),   # A5.12 examples
     quiet_hours_start=time(22, 0), quiet_hours_end=time(7, 0),
@@ -71,7 +71,9 @@ CONFIG_V1 = dict(
     # Phase 3 decisions of 28 Nov 2026:
     balance_deadline_type="DAYS_BEFORE_CHECKIN", balance_deadline_value=1,   # item 3: TEST DATA choice
     offline_balance_methods="UPI_CASH",                              # D-26: TEST DATA choice (UPI and cash)
-    # Still NULL: max_date_changes / horizon (date change off until set, Phase 4).
+    # Phase 4 (TEST DATA choices on top of the decisions of 28-29 Nov 2026):
+    max_date_changes=2, date_change_horizon_value=6, date_change_horizon_unit="MONTHS",   # D-17g: from booking date
+    resort_cancel_refund_percent=Decimal("100"),                                       # D-18: fully paid -> 100 %
     # standard_guest_count NULL = sum of the rooms' standard counts.
 )
 
@@ -157,7 +159,7 @@ def _main(reset: bool) -> None:
         seed_phase3(c, rid)
         c.execute(text("INSERT INTO audit_logs (resort_id, entity_name, entity_id, action, after_data) "
                        "VALUES (:r, 'system', 'seed', 'SEED', CAST(:a AS jsonb))"),
-                  {"r": rid, "a": '{"note": "Phase 1-3 seed data loaded", "reset": %s}' % str(reset).lower()})
+                  {"r": rid, "a": '{"note": "Phase 1-4 seed data loaded", "reset": %s}' % str(reset).lower()})
     print(f"Seed complete for resort {settings.resort_code} (reset={reset})")
 
 

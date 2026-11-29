@@ -17,6 +17,7 @@ import { BookingDetail, BookingList } from './pages/Bookings'
 import DateBlocks from './pages/DateBlocks'
 import Pricing from './pages/Pricing'
 import SmsOutbox from './pages/SmsOutbox'
+import { PoliciesPage, RequestsPage } from './pages/Changes'
 import { DocumentPrint, OfflineQueue, PaymentLinks, ReceiptView, Reconciliation, RefundApprovals } from './pages/StaffPayments'
 
 function Callback() {
@@ -92,7 +93,7 @@ export default function App() {
       <div className="shell">
         <nav className="sidebar">
           <div className="brand">
-            Lakshmi Resort<small>Booking Management · Phase 3</small>
+            Lakshmi Resort<small>Booking Management · Phase 4</small>
           </div>
           <NavLink to="/" end>Dashboard</NavLink>
           <NavLink to="/house-rules">House rules</NavLink>
@@ -103,6 +104,7 @@ export default function App() {
               <NavLink to="/availability">Availability</NavLink>
               {can(me, 'booking.create_on_behalf') && <NavLink to="/new-booking">New phone booking</NavLink>}
               <NavLink to="/bookings">Bookings &amp; holds</NavLink>
+              <NavLink to="/requests">Guest requests</NavLink>
               {can(me, 'date_block.manage') && <NavLink to="/date-blocks">Date blocks</NavLink>}
               <div className="nav-group">Payments</div>
               {can(me, 'payment_link.manage') && <NavLink to="/payment-links">Payment links</NavLink>}
@@ -115,6 +117,7 @@ export default function App() {
               <div className="nav-group">Administration</div>
               <NavLink to="/admin/configuration">Resort configuration</NavLink>
               <NavLink to="/admin/pricing">Rooms &amp; pricing</NavLink>
+              <NavLink to="/admin/cancellation-policy">Cancellation policy</NavLink>
               <NavLink to="/admin/terms">Terms &amp; house rules</NavLink>
               <NavLink to="/admin/access">Users, roles &amp; permissions</NavLink>
               <NavLink to="/admin/audit">Audit log</NavLink>
@@ -149,6 +152,8 @@ export default function App() {
             <Route path="/admin/audit" element={<Audit />} />
             <Route path="/admin/sms-outbox" element={<SmsOutbox />} />
             <Route path="/admin/refunds" element={<RefundApprovals />} />
+            <Route path="/admin/cancellation-policy" element={<PoliciesPage />} />
+            <Route path="/requests" element={<RequestsPage />} />
             <Route path="/payment-links" element={<PaymentLinks />} />
             <Route path="/offline-payments" element={<OfflineQueue />} />
             <Route path="/reconciliation" element={<Reconciliation />} />

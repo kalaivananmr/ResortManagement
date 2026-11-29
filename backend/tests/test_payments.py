@@ -33,6 +33,12 @@ def R(client):
     return room_ids(client)
 
 
+def drain_outbox() -> None:
+    """Background jobs are off in tests: send every due message (the dispatcher works in batches of 50)."""
+    while run_outbox_once():
+        pass
+
+
 def amt(x) -> Decimal:
     return D(str(x))
 
@@ -210,7 +216,7 @@ def test_db039_link_by_whatsapp_and_email(client, h, R):
                "(SELECT id FROM resort_app.bookings WHERE booking_reference = :r) ORDER BY channel",
                r=b["reference"]).scalars().all()
     assert rows == ["EMAIL", "WHATSAPP"]
-    run_outbox_once()
+    drain_outbox()
     sent = scalar("SELECT count(*) FROM resort_app.notifications WHERE event_code = 'PAYMENT_LINK' AND status = 'SENT' "
                   "AND provider_message_id LIKE 'dummy-%' AND booking_id = (SELECT id FROM resort_app.bookings "
                   "WHERE booking_reference = :r)", r=b["reference"])
@@ -330,7 +336,9 @@ def test_d26_offline_methods_follow_setting(client, h, R, current_config):
 def test_db029_offline_four_eyes_also_in_database(runtime_tx):
     from sqlalchemy.exc import IntegrityError
     bid = runtime_tx.execute(text("SELECT id FROM bookings LIMIT 1")).scalar()
-    uid = runtime_tx.execute(text("SELECT id FROM users LIMIT 1")).scalar()
+    uid = runtime_tx.execute(text(  # own test user, so the test does not depend on others having signed in
+        "INSERT INTO users (resort_id, identity_provider_subject, display_name) SELECT id, 'test-subject-' || "
+        "gen_random_uuid(), 'Schema Test User' FROM resorts LIMIT 1 RETURNING id")).scalar()
     with pytest.raises(IntegrityError, match="chk_offline_verify"):
         runtime_tx.execute(text(
             "INSERT INTO payments (booking_id, payment_kind, provider, idempotency_key, amount, is_offline, "
@@ -491,8 +499,8 @@ def test_db024_outbox_sends_exactly_once(client, R):
     ref, *_ = confirmed_booking(client, R)
     bid = scalar("SELECT id FROM resort_app.bookings WHERE booking_reference = :r", r=ref)
     assert scalar("SELECT count(*) FROM resort_app.notifications WHERE booking_id = :b AND status = 'PENDING'", b=bid) > 0
-    run_outbox_once()          # the 'worker restarted' and sends
-    run_outbox_once()          # running again sends nothing twice
+    drain_outbox()             # the 'worker restarted' and sends everything due
+    assert run_outbox_once() == 0   # running again sends nothing twice
     rows = sql("SELECT status, attempts FROM resort_app.notifications WHERE booking_id = :b", b=bid).all()
     assert rows and all(r == ("SENT", 1) for r in rows)
 

@@ -151,7 +151,7 @@ def test_past_dates_and_booking_window_rejected(client, R):
     from tests.booking_helpers import resort_today
     r = client.post("/api/quotes", json=stay(resort_today() - timedelta(days=1), rooms=[R["R1"]]))
     assert r.status_code == 422 and "in the past" in r.text
-    r = client.post("/api/quotes", json=stay(night(TUE, 60), rooms=[R["R1"]]))   # > 400 days ahead
+    r = client.post("/api/quotes", json=stay(night(TUE, 130), rooms=[R["R1"]]))  # beyond the session window
     assert r.status_code == 422 and "days ahead" in r.text
     r = client.post("/api/quotes", json=stay(night(TUE, 10), nights=15, rooms=[R["R1"]]))
     assert r.status_code == 422 and "Maximum stay is 14" in r.text

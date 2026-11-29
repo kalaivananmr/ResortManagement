@@ -66,3 +66,4 @@ The business answer is given as written; "Interpretation" is how it will be buil
 ## Build status
 
 - Phase 3 (payments) built 29 Nov 2026 with items 12, 3, D-26, D-27, D-40 and D-29 as above. The automatic late-payment refund (item 12) is not held for Administrator approval. **Confirmed** 29 Nov 2026.
+- Phase 4 (cancellation and date change) built 29 Nov 2026 with items 4, 5, D-17g, D-17l, D-18 and D-29. Still to confirm: the refund order across several payments (built as most recent first), and whether GST applies to the date-change fee (accountant).

@@ -37,6 +37,8 @@ EDITABLE_FIELDS = [
     "otp_requests_per_ip_per_hour", "holds_per_customer_per_day", "holds_per_ip_per_hour",
     # Phase 3 (decisions D-26)
     "offline_balance_methods",
+    # Phase 4 (D-18)
+    "resort_cancel_refund_percent",
 ]
 
 
@@ -95,6 +97,7 @@ class ConfigValues(BaseModel):
     holds_per_customer_per_day: int | None = Field(default=None, gt=0)
     holds_per_ip_per_hour: int | None = Field(default=None, gt=0)
     offline_balance_methods: Literal["UPI", "CASH", "UPI_CASH"] | None = None
+    resort_cancel_refund_percent: Decimal = Field(default=Decimal("100"), ge=0, le=100)
 
     @model_validator(mode="after")
     def _cross_field(self):

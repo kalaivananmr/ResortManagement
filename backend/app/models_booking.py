@@ -115,6 +115,9 @@ class Booking(Base):
     cancellation_policy_id: Mapped[int | None]
     cancellation_policy_snapshot: Mapped[dict | None] = mapped_column(JSONB)
     cancelled_at: Mapped[datetime | None]
+    cancelled_by: Mapped[str | None]
+    cancellation_reason: Mapped[str | None]
+    date_change_count: Mapped[int] = mapped_column(default=0)
     amount_refunded: Mapped[Decimal]
     next_due_at: Mapped[datetime | None]
     payment_state_updated_at: Mapped[datetime | None]
@@ -158,6 +161,7 @@ class BookingPriceLine(Base):
     created_at: Mapped[datetime]
     room_id: Mapped[int | None]
     tax_detail: Mapped[list | None] = mapped_column(JSONB)
+    amendment_id: Mapped[int | None]
 
 
 class BookingTermsAcceptance(Base):
@@ -258,3 +262,34 @@ class OtpChallenge(Base):
     expires_at: Mapped[datetime]
     verified_at: Mapped[datetime | None]
     created_at: Mapped[datetime]
+
+
+class BookingAmendment(Base):
+    __tablename__ = "booking_amendments"
+    __table_args__ = _S
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    booking_id: Mapped[int] = mapped_column(ForeignKey("resort_app.bookings.id"))
+    amendment_type: Mapped[str]
+    old_values: Mapped[dict] = mapped_column(JSONB)
+    new_values: Mapped[dict] = mapped_column(JSONB)
+    old_allocation_id: Mapped[int | None]
+    new_allocation_id: Mapped[int | None]
+    price_difference: Mapped[Decimal]
+    fee_amount: Mapped[Decimal]
+    lower_cost_refunded: Mapped[bool | None]
+    old_cancellation_policy_id: Mapped[int | None]
+    new_cancellation_policy_id: Mapped[int | None]
+    rate_basis: Mapped[str | None]
+    requested_via: Mapped[str] = mapped_column(Channel)
+    performed_by_user_id: Mapped[int | None]
+    created_at: Mapped[datetime]
+
+
+def current_lines_filter(booking_id: int):
+    """Price lines in force: the set written by the latest date change (or the original set)."""
+    from sqlalchemy import func, select, or_, and_
+    latest = select(func.max(BookingPriceLine.amendment_id)).where(BookingPriceLine.booking_id == booking_id) \
+        .scalar_subquery()
+    return and_(BookingPriceLine.booking_id == booking_id,
+                or_(and_(latest.is_(None), BookingPriceLine.amendment_id.is_(None)),
+                    BookingPriceLine.amendment_id == latest))

@@ -1,7 +1,7 @@
 # Lakshmi Resort – Booking Management System
 
 Implementation of *Resort Booking Management System Development Specification v2.0*.
-**Current state: Phase 3 (Payments) complete.** Reports for Phases 1-3 are in `reports/`. Business decisions: `docs/decisions.md`.
+**Current state: Phase 4 (Cancellation and date change) complete.** Reports for Phases 1-4 are in `reports/`. Business decisions: `docs/decisions.md`.
 
 ## Layout
 | Folder | Contents |
@@ -24,7 +24,7 @@ plus an authenticator code (TOTP secret = base32 of the `secretData` value in th
 ## Test
 ```
 cd backend && python -m venv .venv && .venv\Scripts\pip install -r requirements-dev.txt
-.venv\Scripts\python -m pytest            # resets data to seed first
+.venv\Scripts\python -m pytest            # own fresh database resort_test, seeded; background jobs off
 cd ..\e2e && npm install && npx playwright test
 ```
 
@@ -37,3 +37,4 @@ cd ..\e2e && npm install && npx playwright test
 * OTP codes: no SMS provider yet. `OTP_DEV_ECHO=true` (docker-compose default, test only) returns the code to the page. Set it to false in production.
 * Hold expiry runs inside the API every 30 s (`HOLD_EXPIRY_INTERVAL_SECONDS`).
 * On this workstation, Windows Application Control blocks Vite's native bundler binary, so the portal is built in Docker.
+* Backend tests run on their own database (`resort_test`, recreated each run) with background jobs off; each test has a 2-minute limit and a lock dump is written to `reports/lock-dump-<test>.txt` if one stalls. PostgreSQL logs lock waits over 1 s.

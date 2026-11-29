@@ -201,7 +201,7 @@ def extra_guests(cfg: ResortConfiguration, g: dict, standard: int) -> tuple[int,
 
 
 def validate_stay(db: Session, resort: Resort, cfg: ResortConfiguration, req: StayRequest,
-                  rooms: list[Room], g: dict, errors: list[str]) -> None:
+                  rooms: list[Room], g: dict, errors: list[str], booking_window: bool = True) -> None:
     if req.check_out <= req.check_in:
         raise HTTPException(422, {"message": "Check-out date must be after the check-in date",
                                   "errors": ["Check-out date must be after the check-in date"]})
@@ -212,7 +212,7 @@ def validate_stay(db: Session, resort: Resort, cfg: ResortConfiguration, req: St
         errors.append("Check-in date is in the past")
     if req.check_in == today and cfg.same_day_booking_cutoff and now_local.time() > cfg.same_day_booking_cutoff:
         errors.append(f"Same-day bookings close at {cfg.same_day_booking_cutoff.strftime('%H:%M')}")
-    if cfg.max_advance_booking_days and (req.check_in - today).days > cfg.max_advance_booking_days:
+    if booking_window and cfg.max_advance_booking_days and (req.check_in - today).days > cfg.max_advance_booking_days:
         errors.append(f"Bookings can be made at most {cfg.max_advance_booking_days} days ahead")
     if cfg.min_nights and nights < cfg.min_nights:
         errors.append(f"Minimum stay is {cfg.min_nights} night(s)")
@@ -257,8 +257,17 @@ def balance_due(resort: Resort, cfg: ResortConfiguration, check_in: date) -> tup
     return None, "Balance deadline is set per booking (CUSTOM)"
 
 
-def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime | None = None) -> dict:
-    """Validate a stay and price it. Raises 422 listing every rule the request breaks."""
+def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime | None = None, *,
+                override_rates: dict | None = None, collect_missing: bool = False,
+                booking_window: bool = True) -> dict:
+    """Validate a stay and price it. Raises 422 listing every rule the request breaks.
+
+    Date changes (B8.5) price from the price list `as_of` the original booking. A night with no rate
+    then is not guessed (D-17l, decided 29 Nov 2026): it is reported in `missing_rates` when
+    `collect_missing` is set, and priced only from a rate the administrator enters (`override_rates`,
+    keyed "<room id or WHOLE>:<YYYY-MM-DD>")."""
+    override_rates = override_rates or {}
+    missing: list[dict] = []
     as_of = as_of or datetime.now(timezone.utc)
     if req.check_out <= req.check_in:
         validate_stay(db, resort, None, req, [], {}, [])  # raises the date error
@@ -266,7 +275,7 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
     rooms, whole = resolve_rooms(db, resort.id, req)
     g = classify_guests(cfg, req.adults, req.child_ages)
     errors: list[str] = []
-    validate_stay(db, resort, cfg, req, rooms, g, errors)
+    validate_stay(db, resort, cfg, req, rooms, g, errors, booking_window)
 
     pl = PriceList(db, resort.id, as_of)
     tax_rules = list(db.scalars(select(TaxRule).where(TaxRule.resort_id == resort.id)))
@@ -293,7 +302,16 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
             for room in rooms:
                 rule = pl.rate_for(room.id, night)
                 if rule is None:
-                    errors.append(f"No rate is set for {room.room_name} on {night.isoformat()}")
+                    key = f"{room.id}:{night.isoformat()}"
+                    if key in override_rates:
+                        night_lines.append(_line(night, "ROOM_NIGHT",
+                                                 f"{room.room_name} – rate entered by the administrator",
+                                                 room.id, 1, Decimal(str(override_rates[key])), None))
+                    elif collect_missing:
+                        missing.append({"key": key, "room_id": room.id, "room": room.room_name,
+                                        "date": night.isoformat()})
+                    else:
+                        errors.append(f"No rate is set for {room.room_name} on {night.isoformat()}")
                     continue
                 min_nights_needed = max(min_nights_needed, rule.min_nights or 0)
                 night_lines.append(_line(night, "ROOM_NIGHT", f"{room.room_name} – {describe_rule(rule, pl.special_for(rule))}",
@@ -373,6 +391,7 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
         "advance_amount": advance, "non_refundable_amount": advance,
         "balance_due_at": due_at, "balance_note": due_note,
         "configuration_id": cfg.id, "price_list_as_of": as_of, "quoted_at": quoted_at,
+        "missing_rates": missing,
         "valid_until": quoted_at + timedelta(minutes=cfg.quote_validity_minutes),
     }
 

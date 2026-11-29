@@ -177,9 +177,12 @@ def _payable(db: Session, resort: Resort, booking: Booking, option: str) -> tupl
         amount = min(cfg.advance_amount, booking.total_amount) if option == "ADVANCE" else booking.total_amount
         return option, money(amount), alloc
     if booking.status == "CONFIRMED" and booking.amount_due > 0:
-        if option not in ("BALANCE",):
-            raise HTTPException(422, "Only the balance can be paid on a confirmed booking")
-        return "BALANCE", money(booking.amount_due), alloc
+        if option not in ("BALANCE", "ADDITIONAL"):
+            raise HTTPException(422, "Only the amount due can be paid on a confirmed booking")
+        extra = db.scalar(select(ScheduleRow).where(ScheduleRow.booking_id == booking.id,
+                                                    ScheduleRow.payment_component == "ADDITIONAL",
+                                                    ScheduleRow.status != "PAID"))
+        return ("ADDITIONAL" if extra else "BALANCE"), money(booking.amount_due), alloc
     raise HTTPException(409, f"Nothing to pay on this booking (status {booking.status}, due {booking.amount_due})")
 
 
@@ -235,7 +238,8 @@ def create_link(db: Session, resort: Resort, booking: Booking, *, purpose: str, 
                   currency="INR", status="INITIATED", is_offline=False, created_at=now(), updated_at=now())
     db.add(pay)
     db.flush()
-    pl = PaymentLink(booking_id=booking.id, payment_id=pay.id, purpose="BOOKING" if kind in ("ADVANCE", "FULL") else purpose,
+    pl = PaymentLink(booking_id=booking.id, payment_id=pay.id,
+                     purpose="BOOKING" if kind in ("ADVANCE", "FULL") else ("ADDITIONAL" if kind == "ADDITIONAL" else purpose),
                      provider=g.name, provider_link_id=link["id"], short_url=link["short_url"], amount=amount,
                      status="CREATED", sent_via_whatsapp=via_whatsapp, sent_via_email=via_email,
                      created_by_user_id=actor, created_at=now(), expires_at=expires_at)

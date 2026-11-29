@@ -87,6 +87,7 @@ class ResortConfiguration(Base):
     holds_per_customer_per_day: Mapped[int | None]
     holds_per_ip_per_hour: Mapped[int | None]
     offline_balance_methods: Mapped[str | None]
+    resort_cancel_refund_percent: Mapped[Decimal]
 
 
 class User(Base):

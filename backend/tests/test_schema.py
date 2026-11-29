@@ -40,12 +40,13 @@ PHASE2_TABLES = {
 PHASE2_COLUMNS = {
     "inventory_allocations": {"client_ip", "device_id"},
     "bookings": {"whole_resort", "rounding_adjustment", "price_list_as_of", "customer_mobile_verified"},
-    "booking_price_lines": {"room_id", "tax_detail"},
+    "booking_price_lines": {"room_id", "tax_detail", "amendment_id"},
+    "enquiries": {"booking_id", "request_type"},
     "pricing_rules": {"room_id"},
     "resort_configuration": {"children_count_in_standard", "free_child_max_age", "quote_validity_minutes",
                              "otp_validity_minutes", "otp_max_attempts", "otp_requests_per_mobile_per_hour",
                              "otp_requests_per_ip_per_hour", "holds_per_customer_per_day", "holds_per_ip_per_hour",
-                             "offline_balance_methods"},
+                             "offline_balance_methods", "resort_cancel_refund_percent"},
     "resorts": {"legal_name", "gstin", "billing_address", "state_name", "invoice_prefix"},
     "refunds": {"refund_type"},
     "invoices": {"refund_id", "printed_count"},
@@ -211,7 +212,9 @@ def test_db010_tenth_menu_option_rejected(runtime_tx):
 def test_payment_link_row_expiry_window(runtime_tx):
     """B6.12.5a: each link row must expire between 15 minutes and 1 day after creation."""
     rid = runtime_tx.execute(text("SELECT id FROM resorts LIMIT 1")).scalar()
-    uid = runtime_tx.execute(text("SELECT id FROM users LIMIT 1")).scalar()
+    uid = runtime_tx.execute(text(  # own test user, so the test does not depend on others having signed in
+        "INSERT INTO users (resort_id, identity_provider_subject, display_name) SELECT id, 'test-subject-' || "
+        "gen_random_uuid(), 'Schema Test User' FROM resorts LIMIT 1 RETURNING id")).scalar()
     cust = runtime_tx.execute(text("INSERT INTO customers (resort_id, full_name, mobile_e164) "
                                    "VALUES (:r, 'Test Customer', '+919800000001') RETURNING id"), {"r": rid}).scalar()
     alloc = runtime_tx.execute(text(

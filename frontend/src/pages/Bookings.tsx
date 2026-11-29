@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom'
 import { fmtDate } from '../booking'
 import { ErrorPanel, Page, fmtDateTime, inr, useApi } from '../ui'
 import { PaymentPanel, stateBadge, type Doc, type PaymentDetail } from './StaffPayments'
+import { AmendmentList, CancelPanel, DateChangePanel } from './Changes'
 
 type Row = {
   reference: string; status: string; channel: string; check_in: string; check_out: string; guest_count: number
@@ -74,6 +75,10 @@ type Detail = {
   history: { old_status: string | null; new_status: string; change_reason: string; changed_at: string; by: string | null }[]
   payment_detail: PaymentDetail
   documents: Doc[]
+  amendments: Parameters<typeof AmendmentList>[0]['items']
+  cancelled_by: string | null
+  cancellation_reason: string | null
+  policy: { policy_name?: string }
 }
 
 export function BookingDetail() {
@@ -108,9 +113,14 @@ export function BookingDetail() {
           </tfoot>
         </table>
       </div>
+      {data.status === 'CANCELLED' && <div className="banner warn" data-testid="cancelled-banner">Cancelled {data.cancelled_by === 'RESORT' ? 'by the resort' : 'at the guest\'s request'}: {data.cancellation_reason}</div>}
       <PaymentPanel reference={data.reference} status={data.status} pd={data.payment_detail} docs={data.documents} checkOut={data.check_out} reload={reload} />
+      <DateChangePanel reference={data.reference} status={data.status} reload={reload} />
+      <CancelPanel reference={data.reference} status={data.status} reload={reload} />
+      <AmendmentList items={data.amendments} />
       <div className="panel">
         <h2>Terms accepted</h2>
+        <p className="subtitle">Cancellation policy on this booking: {data.policy?.policy_name ?? '—'}</p>
         <ul>{data.terms_accepted.map((t) => <li key={t.document}>{t.document} {t.version} — {t.accepted_by} via {t.via}, {fmtDateTime(t.at)}</li>)}</ul>
         <h2>Status history</h2>
         <ul data-testid="detail-history">{data.history.map((h, i) => (

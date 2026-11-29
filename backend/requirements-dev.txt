@@ -1,3 +1,4 @@
 ﻿-r requirements.txt
 pytest==8.3.4
 pyotp==2.9.0
+pytest-timeout==2.3.1
