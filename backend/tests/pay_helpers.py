@@ -15,7 +15,7 @@ _mig = create_engine(settings.migration_database_url)
 def fresh(rooms: dict, nights: int = 1) -> dict:
     """A free one-room stay no other test uses: days from week 45 onwards, rooms in turn."""
     n = next(_slots)
-    start = night(0, 45) + timedelta(days=(n // 3) * (nights + 1))
+    start = night(0, 45) + timedelta(days=(n // 3) * 4)        # fixed stride: stays of up to 3 nights never overlap
     room = [rooms["R1"], rooms["R2"], rooms["R3"]][n % 3]
     return {"check_in": str(start), "check_out": str(start + timedelta(days=nights)), "room_ids": [room],
             "whole_resort": False, "adults": 2, "child_ages": []}

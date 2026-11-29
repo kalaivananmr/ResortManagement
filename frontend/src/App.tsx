@@ -18,6 +18,7 @@ import DateBlocks from './pages/DateBlocks'
 import Pricing from './pages/Pricing'
 import SmsOutbox from './pages/SmsOutbox'
 import { PoliciesPage, RequestsPage } from './pages/Changes'
+import { CheckIn, Enquiries, FrontDesk, Reports } from './pages/Operations'
 import { DocumentPrint, OfflineQueue, PaymentLinks, ReceiptView, Reconciliation, RefundApprovals } from './pages/StaffPayments'
 
 function Callback() {
@@ -93,7 +94,7 @@ export default function App() {
       <div className="shell">
         <nav className="sidebar">
           <div className="brand">
-            Lakshmi Resort<small>Booking Management · Phase 4</small>
+            Lakshmi Resort<small>Booking Management · Phase 5</small>
           </div>
           <NavLink to="/" end>Dashboard</NavLink>
           <NavLink to="/house-rules">House rules</NavLink>
@@ -101,6 +102,8 @@ export default function App() {
           {can(me, 'booking.view_all') && (
             <>
               <div className="nav-group">Bookings</div>
+              {can(me, 'booking.check_in_out') && <NavLink to="/front-desk">Front desk</NavLink>}
+              {can(me, 'enquiry.manage') && <NavLink to="/enquiries">Enquiries</NavLink>}
               <NavLink to="/availability">Availability</NavLink>
               {can(me, 'booking.create_on_behalf') && <NavLink to="/new-booking">New phone booking</NavLink>}
               <NavLink to="/bookings">Bookings &amp; holds</NavLink>
@@ -110,6 +113,7 @@ export default function App() {
               {can(me, 'payment_link.manage') && <NavLink to="/payment-links">Payment links</NavLink>}
               {can(me, 'payment.verify_offline') && <NavLink to="/offline-payments">Offline payments</NavLink>}
               {can(me, 'finance.reconcile') && <NavLink to="/reconciliation">Reconciliation</NavLink>}
+              {can(me, 'reports.view') && <NavLink to="/reports">Reports</NavLink>}
             </>
           )}
           {admin && (
@@ -154,6 +158,10 @@ export default function App() {
             <Route path="/admin/refunds" element={<RefundApprovals />} />
             <Route path="/admin/cancellation-policy" element={<PoliciesPage />} />
             <Route path="/requests" element={<RequestsPage />} />
+            <Route path="/front-desk" element={<FrontDesk />} />
+            <Route path="/bookings/:reference/check-in" element={<CheckIn />} />
+            <Route path="/enquiries" element={<Enquiries />} />
+            <Route path="/reports" element={<Reports />} />
             <Route path="/payment-links" element={<PaymentLinks />} />
             <Route path="/offline-payments" element={<OfflineQueue />} />
             <Route path="/reconciliation" element={<Reconciliation />} />

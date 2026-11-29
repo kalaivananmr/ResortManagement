@@ -88,6 +88,12 @@ class ResortConfiguration(Base):
     holds_per_ip_per_hour: Mapped[int | None]
     offline_balance_methods: Mapped[str | None]
     resort_cancel_refund_percent: Mapped[Decimal]
+    service_charges_taxable: Mapped[bool]
+    early_checkin_charge: Mapped[Decimal | None]
+    late_checkout_charge: Mapped[Decimal | None]
+    security_deposit_amount: Mapped[Decimal | None]
+    id_copy_retention_days: Mapped[int | None]
+    late_arrival_alert_hours: Mapped[int]
 
 
 class User(Base):

@@ -144,3 +144,5 @@ table.compact input { padding: 5px 8px; }
 .badge.ps-REFUNDED, .badge.ps-PARTIALLY_REFUNDED, .badge.ps-REFUND_DUE { background: #e6ecfb; color: #2a4aa8; }
 
 .msg-body { max-width: 380px; font-size: .78rem; color: var(--muted); }
+
+a.btn-link { display: inline-block; background: var(--brand); color: #fff; padding: 7px 14px; border-radius: 8px; text-decoration: none; font-weight: 600; }

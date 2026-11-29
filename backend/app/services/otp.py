@@ -104,7 +104,7 @@ def verify_otp(db: Session, resort: Resort, mobile_raw: str, code: str) -> dict:
     now = datetime.now(timezone.utc)
     ch = db.scalar(select(OtpChallenge).where(
         OtpChallenge.resort_id == resort.id, OtpChallenge.mobile_e164 == mobile,
-        OtpChallenge.verified_at.is_(None)).order_by(OtpChallenge.id.desc()).limit(1).with_for_update())
+        OtpChallenge.verified_at.is_(None)).order_by(OtpChallenge.id.desc()).limit(1).with_for_update().execution_options(populate_existing=True))
     if ch is None or ch.expires_at <= now:
         raise HTTPException(400, "The code has expired. Request a new code.")
     if ch.attempts >= ch.max_attempts:

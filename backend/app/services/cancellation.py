@@ -120,7 +120,7 @@ def preview(db: Session, resort: Resort, booking: Booking, by: str) -> dict:
 
 
 def cancel(db: Session, resort: Resort, booking: Booking, by: str, reason: str, actor: int) -> dict:
-    booking = db.scalar(select(Booking).where(Booking.id == booking.id).with_for_update())
+    booking = db.scalar(select(Booking).where(Booking.id == booking.id).with_for_update().execution_options(populate_existing=True))
     p = preview(db, resort, booking, by)
     old = booking.status
     booking.status, booking.cancelled_at, booking.updated_at = "CANCELLED", now(), now()

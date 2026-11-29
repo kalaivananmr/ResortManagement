@@ -44,7 +44,7 @@ The business answer is given as written; "Interpretation" is how it will be buil
 | D-29 | 4 | All refunds go for admin approval | Every refund needs Administrator approval. The refund order across several payments is still open (proposed: newest payment first) |
 | D-20 | 5 | Store the ID copy; retention period set by the admin | Encrypted storage of the ID image, with automatic deletion after the configured days |
 | D-21 | 5 | **Staff mark a no-show by hand**; the system only reminds them about late guests. No refund, as per the cancellation policy | Reminder list of guests not checked in after check-in time; staff action "Mark no-show" (frees the rooms); no refund |
-| D-22 | 5 | Late check-out and early check-in depend on availability | Allowed only if the room is free on the adjacent day. **Confirm:** charge amount (proposed: admin setting, like your other answers) |
+| D-22 | 5 | Late check-out and early check-in depend on availability; the charge is an admin setting (confirmed 29 Nov 2026) | Allowed only if the room is free on the adjacent night; charges are settings (empty = not offered) |
 | D-23 | 5 | Security deposit is admin-configurable | On/off and amount are settings; returned at check-out |
 | 6 | 6 | Food is priced per person | Per-person price per meal option |
 | 7 | 6 | Food deadline and late-change approval are admin-configurable | Settings |
@@ -66,4 +66,11 @@ The business answer is given as written; "Interpretation" is how it will be buil
 ## Build status
 
 - Phase 3 (payments) built 29 Nov 2026 with items 12, 3, D-26, D-27, D-40 and D-29 as above. The automatic late-payment refund (item 12) is not held for Administrator approval. **Confirmed** 29 Nov 2026.
-- Phase 4 (cancellation and date change) built 29 Nov 2026 with items 4, 5, D-17g, D-17l, D-18 and D-29. Still to confirm: the refund order across several payments (built as most recent first), and whether GST applies to the date-change fee (accountant).
+- Phase 4 (cancellation and date change) built 29 Nov 2026 with items 4, 5, D-17g, D-17l, D-18 and D-29. Refund order (most recent payment first) confirmed 29 Nov 2026.
+
+## Answers of 29 Nov 2026 (third round)
+
+- D-29: refunds across several payments take the most recent payment first. **Confirmed.**
+- GST on the date-change fee: **keep it configurable**. Built as the setting "charge GST on service charges" (also covers early check-in and late check-out), using tax rules for SERVICE.
+- D-22: the early check-in / late check-out charge is an **admin setting**.
+- Phase 5 (operations) built 29 Nov 2026 with D-20, D-21, D-22 and D-23.

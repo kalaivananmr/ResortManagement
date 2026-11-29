@@ -67,6 +67,17 @@ const SECTIONS: { title: string; fields: F[] }[] = [
     ],
   },
   {
+    title: 'Front desk (D-20, D-21, D-22, D-23)',
+    fields: [
+      { key: 'early_checkin_charge', label: 'Early check-in charge (₹)', kind: 'money', help: 'Empty = not offered; only when the room is free the night before' },
+      { key: 'late_checkout_charge', label: 'Late check-out charge (₹)', kind: 'money', help: 'Empty = not offered; only when the room is free the night after' },
+      { key: 'service_charges_taxable', label: 'Charge GST on service charges', kind: 'bool', help: 'Date-change fee, early/late charges; uses tax rules for SERVICE' },
+      { key: 'security_deposit_amount', label: 'Security deposit (₹)', kind: 'money', help: 'Empty = no deposit' },
+      { key: 'id_copy_retention_days', label: 'Keep ID copies for (days)', kind: 'int', help: 'Empty = ID copies are not stored' },
+      { key: 'late_arrival_alert_hours', label: 'Late-arrival reminder after (hours past check-in time)', kind: 'int', required: true },
+    ],
+  },
+  {
     title: 'Date change (A5.6, Administrator only)',
     fields: [
       { key: 'max_date_changes', label: 'Maximum date changes', kind: 'int', help: 'Empty = date changes disabled' },

@@ -106,7 +106,7 @@ def recompute(db: Session, booking: Booking, source: str, source_ref: str | None
         else:
             r.status = "OVERDUE" if r.due_at <= t else ("PARTIALLY_PAID" if r.amount_paid > 0 else "PENDING")
             next_due = r.due_at if next_due is None else min(next_due, r.due_at)
-    ended = booking.status in ("CANCELLED", "EXPIRED")
+    ended = booking.status in ("CANCELLED", "EXPIRED", "NO_SHOW")
     due = Decimal(0) if ended else (booking.total_amount or Decimal(0)) - (paid - refunded)
     if any(p.status == "NEEDS_REVIEW" for p in pays):
         state = "NEEDS_REVIEW"
@@ -343,7 +343,7 @@ def _redact(p: dict) -> dict:
 
 
 def _find_payment(db: Session, gp: dict, link_id: str | None) -> Payment | None:
-    q = select(Payment).with_for_update()
+    q = select(Payment).with_for_update().execution_options(populate_existing=True)
     for cond in ((Payment.provider_payment_id == gp["id"]),
                  (Payment.provider_order_id == gp.get("order_id")) if gp.get("order_id") else None,
                  (Payment.idempotency_key == (gp.get("notes") or {}).get("payment_key"))
@@ -382,9 +382,9 @@ def apply_gateway_payment(db: Session, resort: Resort, raw: dict, source: str, l
         # A second, different gateway payment for an already-settled order: list it for Accounts.
         _recon(db, pay, None, gp["id"], "STATUS_MISMATCH", "Second gateway payment for the same order")
         return "listed for review"
-    booking = db.scalar(select(Booking).where(Booking.id == pay.booking_id).with_for_update())
+    booking = db.scalar(select(Booking).where(Booking.id == pay.booking_id).with_for_update().execution_options(populate_existing=True))
     alloc = db.scalar(select(InventoryAllocation).where(InventoryAllocation.id == booking.inventory_allocation_id)
-                      .with_for_update())
+                      .with_for_update().execution_options(populate_existing=True))
     pay.provider_payment_id, pay.method = gp["id"], gp["method"]
     pay.gateway_payload, pay.updated_at = _redact(raw), now()
     if gp["amount"] != pay.amount:
@@ -503,7 +503,7 @@ def handle_webhook(db: Session, resort: Resort, body: bytes, signature: str | No
 
 
 def record_dispute(db: Session, resort: Resort, d: dict) -> str:
-    pay = db.scalar(select(Payment).where(Payment.provider_payment_id == d.get("payment_id")).with_for_update())
+    pay = db.scalar(select(Payment).where(Payment.provider_payment_id == d.get("payment_id")).with_for_update().execution_options(populate_existing=True))
     if pay is None:
         return "dispute for unknown payment"
     db.execute(text("INSERT INTO resort_app.payment_disputes (payment_id, provider_dispute_id, amount, status) "
@@ -554,7 +554,7 @@ def verify_offline(db: Session, resort: Resort, pay: Payment, actor: int, approv
         raise HTTPException(409, "This is not an offline payment waiting for verification")
     if pay.recorded_by_user_id == actor:
         raise HTTPException(409, "A second person must verify an offline payment (four-eyes rule)")   # DB-029
-    booking = db.scalar(select(Booking).where(Booking.id == pay.booking_id).with_for_update())
+    booking = db.scalar(select(Booking).where(Booking.id == pay.booking_id).with_for_update().execution_options(populate_existing=True))
     pay.verified_by_user_id, pay.updated_at = actor, now()
     if approve:
         pay.status, pay.verified_at = "SUCCESS", now()
@@ -628,7 +628,7 @@ def execute_refund(db: Session, resort: Resort, r: Refund, actor: int | None) ->
 
 
 def refund_update(db: Session, resort: Resort, provider_refund_id: str | None, status: str) -> str:
-    r = db.scalar(select(Refund).where(Refund.provider_refund_id == provider_refund_id).with_for_update())
+    r = db.scalar(select(Refund).where(Refund.provider_refund_id == provider_refund_id).with_for_update().execution_options(populate_existing=True))
     if r is None:
         return "unknown refund"
     if r.status in ("SUCCESS", "FAILED"):

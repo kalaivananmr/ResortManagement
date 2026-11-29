@@ -14,7 +14,7 @@ from decimal import Decimal
 from app.models_booking import Booking, InventoryAllocation
 from app.models_payments import Invoice, Payment, PaymentLink
 from app.routers.booking import StayIn
-from app.services import config_service, holds, inventory, invoices, payments, terms_service
+from app.services import config_service, holds, inventory, invoices, operations, payments, terms_service
 from app.services.otp import normalise_mobile
 from app.services.pricing import active_rooms
 
@@ -79,6 +79,7 @@ class StaffHoldIn(StayIn):
     terms_read_to_guest: bool = False
     # A6.5 / B8.12: phone and WhatsApp bookings are paid by a payment link.
     payment_option: str = Field(default="ADVANCE", pattern="^(ADVANCE|FULL)$")
+    enquiry_id: int | None = None      # A11: booking made from an enquiry
     send_whatsapp: bool = True
     send_email: bool = False
 
@@ -108,6 +109,9 @@ def create_booking(body: StaffHoldIn, db: Session = Depends(get_db),
         payments.create_link(db, resort, b, purpose="BOOKING", option=body.payment_option,
                              via_whatsapp=body.send_whatsapp, via_email=body.send_email, actor=user.user_id,
                              expires_at=expires)
+    if body.enquiry_id:
+        from app.services import enquiries
+        enquiries.link_booking(db, body.enquiry_id, b.id)
     return _staff_view(db, b)
 
 
@@ -176,7 +180,25 @@ def _staff_view(db: Session, b: Booking) -> dict:
             "documents": invoices.for_booking(db, b), "amendments": date_change.history(db, b),
             "date_change_count": b.date_change_count, "cancelled_by": b.cancelled_by,
             "cancellation_reason": b.cancellation_reason,
-            "policy": (b.cancellation_policy_snapshot or {})}
+            "policy": (b.cancellation_policy_snapshot or {}),
+            "guest_rows": _guest_rows(db, b), "deposit": _deposit(db, b),
+            "checked_in_at": b.checked_in_at, "checked_out_at": b.checked_out_at,
+            "id_copies": operations.id_copies(db, b)}
+
+
+def _guest_rows(db: Session, b: Booking) -> list[dict]:
+    from app.models_booking import BookingGuest
+    return [{"id": g.id, "type": g.guest_type, "age": g.age_years, "name": g.guest_name,
+             "id_type": g.id_document_type, "id_number": g.id_document_number, "id_verified_at": g.id_verified_at}
+            for g in db.scalars(select(BookingGuest).where(BookingGuest.booking_id == b.id).order_by(BookingGuest.id))]
+
+
+def _deposit(db: Session, b: Booking) -> dict | None:
+    from sqlalchemy import text as sa_text
+    r = db.execute(sa_text("SELECT amount, method::text AS method, reference, status, deduction, deduction_reason, "
+                           "collected_at, returned_at FROM resort_app.security_deposits WHERE booking_id = :b"),
+                   {"b": b.id}).first()
+    return dict(r._mapping) if r else None
 
 
 class LinkIn(BaseModel):

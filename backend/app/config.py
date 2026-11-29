@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     email_provider: str = "dummy"           # email service not chosen yet
     whatsapp_provider: str = "dummy"        # Meta WhatsApp Cloud API arrives in Phase 7
 
+    # D-20: copies of guests' photo IDs are encrypted with this key (Fernet). Production: set ID_COPY_KEY.
+    id_copy_key: str = "ZGV2LW9ubHktaWQtY29weS1rZXktY2hhbmdlLW1lITE="
+
     @property
     def jwks_url(self) -> str:
         return self.oidc_jwks_url or f"{self.oidc_issuer}/protocol/openid-connect/certs"

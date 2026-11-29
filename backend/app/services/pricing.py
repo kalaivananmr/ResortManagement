@@ -242,6 +242,21 @@ def _taxes_for(tax_rules: list[TaxRule], night: date, category: str, unit_value:
             and (t.taxable_value_max is None or unit_value <= t.taxable_value_max)]
 
 
+def service_tax(db: Session, resort_id: int, cfg: ResortConfiguration, on: date, amount: Decimal) -> tuple[Decimal, list]:
+    """Tax on a service charge (date-change fee, early check-in, late check-out). Decided 29 Nov 2026:
+    configurable - when `service_charges_taxable` is on, the tax rules that apply to SERVICE are used."""
+    if not cfg.service_charges_taxable or amount <= 0:
+        return Decimal(0), []
+    rules = [t for t in _taxes_for(list(db.scalars(select(TaxRule).where(TaxRule.resort_id == resort_id))),
+                                   on, "SERVICE", amount) if t.applies_to == "SERVICE"]
+    if not rules:
+        raise HTTPException(409, "Service charges are set to be taxed, but no tax rule applies to SERVICE. "
+                                 "Add one under Rooms & pricing > Taxes.")
+    detail = [{"tax_rule_id": t.id, "tax_name": t.tax_name, "rate": str(t.tax_rate),
+               "amount": str(money(amount * t.tax_rate / 100)), "sac_code": t.sac_code} for t in rules]
+    return sum((Decimal(d["amount"]) for d in detail), Decimal(0)), detail
+
+
 def balance_due(resort: Resort, cfg: ResortConfiguration, check_in: date) -> tuple[datetime | None, str | None]:
     t = cfg.balance_deadline_type
     if t is None:

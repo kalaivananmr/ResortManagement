@@ -39,6 +39,9 @@ EDITABLE_FIELDS = [
     "offline_balance_methods",
     # Phase 4 (D-18)
     "resort_cancel_refund_percent",
+    # Phase 5 (D-20, D-21, D-22, D-23; GST on service charges configurable)
+    "service_charges_taxable", "early_checkin_charge", "late_checkout_charge", "security_deposit_amount",
+    "id_copy_retention_days", "late_arrival_alert_hours",
 ]
 
 
@@ -98,6 +101,12 @@ class ConfigValues(BaseModel):
     holds_per_ip_per_hour: int | None = Field(default=None, gt=0)
     offline_balance_methods: Literal["UPI", "CASH", "UPI_CASH"] | None = None
     resort_cancel_refund_percent: Decimal = Field(default=Decimal("100"), ge=0, le=100)
+    service_charges_taxable: bool = False
+    early_checkin_charge: Decimal | None = Field(default=None, ge=0)
+    late_checkout_charge: Decimal | None = Field(default=None, ge=0)
+    security_deposit_amount: Decimal | None = Field(default=None, gt=0)
+    id_copy_retention_days: int | None = Field(default=None, gt=0, le=3650)
+    late_arrival_alert_hours: int = Field(default=2, ge=0, le=48)
 
     @model_validator(mode="after")
     def _cross_field(self):

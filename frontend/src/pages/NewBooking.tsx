@@ -1,6 +1,6 @@
 // Phone / WhatsApp booking by an employee (A5.5, A11, A16-16, A16-18): same availability
 // and pricing engine as the website. The terms are read to the guest (STAFF_VERBAL).
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError, api, send } from '../api'
 import { QuoteView, StayForm, defaultStay, useRooms, type Quote, type Stay } from '../booking'
@@ -15,6 +15,14 @@ export default function NewBooking() {
   const [guest, setGuest] = useState({ full_name: '', mobile: '', email: '', channel: 'VOICE' })
   const [read, setRead] = useState(false)
   const [link, setLink] = useState({ payment_option: 'ADVANCE', send_whatsapp: true, send_email: false })
+  const enquiryId = new URLSearchParams(window.location.search).get('enquiry')
+  useEffect(() => {
+    if (!enquiryId) return
+    api<{ full_name: string; mobile: string; channel: string; check_in: string; check_out: string; adults: number; child_ages: number[]; room_ids: number[]; whole_resort: boolean }>(`/api/staff/enquiries/${enquiryId}`).then((e) => {
+      setGuest((g) => ({ ...g, full_name: e.full_name, mobile: e.mobile, channel: e.channel === 'WHATSAPP' ? 'WHATSAPP' : 'VOICE' }))
+      if (e.check_in) setStay({ check_in: e.check_in, check_out: e.check_out, adults: e.adults ?? 2, child_ages: e.child_ages ?? [], room_ids: e.room_ids ?? [], whole_resort: e.whole_resort })
+    }).catch(() => null)
+  }, [enquiryId])
   const [held, setHeld] = useState<Held | null>(null)
   const [err, setErr] = useState('')
   const errRef = useScrollIntoView<HTMLDivElement>(err)
@@ -76,7 +84,7 @@ export default function NewBooking() {
           <button data-testid="staff-hold" disabled={!read}
             onClick={() => run(async () => setHeld(await api<Held>('/api/staff/bookings', {
               method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-              body: JSON.stringify({ ...stay, ...guest, ...link, email: guest.email || null, terms_read_to_guest: read }),
+              body: JSON.stringify({ ...stay, ...guest, ...link, email: guest.email || null, terms_read_to_guest: read, enquiry_id: enquiryId ? Number(enquiryId) : null }),
             })))}>
             Hold dates and send payment link
           </button>

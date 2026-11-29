@@ -1,4 +1,4 @@
-# Lakshmi Resort Booking Management System - Phases 1-3 (Foundation, Booking engine, Payments)
+# Lakshmi Resort Booking Management System - Phases 1-5 (Foundation, Booking engine, Payments, Cancellation, Operations)
 # Infra:   docker compose up -d db keycloak
 # Full:    docker compose --profile app up -d --build
 name: lakshmi-resort
@@ -51,6 +51,7 @@ services:
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-dev-only-razorpay-webhook-secret}
+      ID_COPY_KEY: ${ID_COPY_KEY:-ZGV2LW9ubHktaWQtY29weS1rZXktY2hhbmdlLW1lITE=}   # dev only: photo-ID copies (D-20)
       PUBLIC_API_URL: http://localhost:8010
       PUBLIC_WEB_URL: http://localhost:5180
     ports: ["8010:8010"]

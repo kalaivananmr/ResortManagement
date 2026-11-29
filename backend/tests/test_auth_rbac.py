@@ -9,9 +9,13 @@ from tests.idp import token_request, totp_now
 
 def test_staff_login_with_password_and_otp_succeeds():
     """Positive control: the same account logs in when password AND TOTP are correct."""
+    import time
     r = token_request("probe1", otp=totp_now("probe1"))
-    if r.status_code != 200:  # Keycloak refuses a code already used in this 30 s window: use the next one
-        import time
+    for _ in range(4):
+        # Keycloak refuses a code already used in this 30 s window, and briefly locks the account after the
+        # quick failed attempts of a test run moments earlier (brute-force protection, kept on): try the next code.
+        if r.status_code == 200:
+            break
         time.sleep(31 - (time.time() % 30))
         r = token_request("probe1", otp=totp_now("probe1"))
     assert r.status_code == 200 and r.json()["access_token"]

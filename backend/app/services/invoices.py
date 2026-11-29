@@ -53,7 +53,7 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
     if booking.status not in ("CONFIRMED", "CHECKED_IN", "CHECKED_OUT"):
         raise HTTPException(409, f"An invoice cannot be issued for a {booking.status} booking")
     today = resort_today(db, resort.id)
-    if today < booking.check_out:
+    if today < booking.check_out and booking.status != "CHECKED_OUT":
         raise HTTPException(409, f"The tax invoice is issued at check-out (D-27): available from "
                                  f"{booking.check_out:%d %b %Y}")
     existing = db.scalar(select(Invoice).where(Invoice.booking_id == booking.id, Invoice.document_type == "INVOICE"))

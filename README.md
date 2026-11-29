@@ -1,7 +1,7 @@
 # Lakshmi Resort – Booking Management System
 
 Implementation of *Resort Booking Management System Development Specification v2.0*.
-**Current state: Phase 4 (Cancellation and date change) complete.** Reports for Phases 1-4 are in `reports/`. Business decisions: `docs/decisions.md`.
+**Current state: Phase 5 (Operations) complete.** Reports for Phases 1-5 are in `reports/`. Business decisions: `docs/decisions.md`.
 
 ## Layout
 | Folder | Contents |
@@ -34,6 +34,7 @@ cd ..\e2e && npm install && npx playwright test
 * Negative-login tests use `probe1` (pytest) and `probe2` (Playwright) because Keycloak brute-force protection is on.
 * Payments: Razorpay (D-40). Until keys are set (`PAYMENT_GATEWAY=razorpay`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`) the built-in **Razorpay simulator** is used: a test checkout page plus signed Razorpay-format webhooks. No money moves. Webhook URL: `/api/webhooks/payments/razorpay`.
 * WhatsApp, email and SMS use dummy senders until providers are configured; messages appear under Administration > Message outbox.
+* Copies of guests' photo IDs are encrypted with ID_COPY_KEY (Fernet; dev default in config.py: set a real key in production) and deleted after the retention days set by the administrator.
 * OTP codes: no SMS provider yet. `OTP_DEV_ECHO=true` (docker-compose default, test only) returns the code to the page. Set it to false in production.
 * Hold expiry runs inside the API every 30 s (`HOLD_EXPIRY_INTERVAL_SECONDS`).
 * On this workstation, Windows Application Control blocks Vite's native bundler binary, so the portal is built in Docker.

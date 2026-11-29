@@ -36,17 +36,25 @@ PHASE2_TABLES = {
                                "received_at"},
     "reconciliation_runs": {"id", "resort_id", "settlement_date", "triggered_by_user_id", "fixed_count",
                             "open_count", "summary", "started_at", "finished_at"},
+    # Phase 5 (migration 0010)
+    "guest_id_documents": {"id", "booking_guest_id", "content_type", "encrypted_content", "size_bytes",
+                           "uploaded_by_user_id", "uploaded_at", "delete_after", "purged_at"},
+    "security_deposits": {"id", "booking_id", "amount", "method", "reference", "collected_by_user_id", "collected_at",
+                          "status", "deduction", "deduction_reason", "returned_by_user_id", "returned_at"},
 }
 PHASE2_COLUMNS = {
     "inventory_allocations": {"client_ip", "device_id"},
     "bookings": {"whole_resort", "rounding_adjustment", "price_list_as_of", "customer_mobile_verified"},
     "booking_price_lines": {"room_id", "tax_detail", "amendment_id"},
-    "enquiries": {"booking_id", "request_type"},
+    "enquiries": {"booking_id", "request_type", "adults", "child_ages", "room_ids", "whole_resort",
+                  "food_requirements", "availability_result", "quoted_total", "quoted_at", "follow_up_at", "remarks"},
     "pricing_rules": {"room_id"},
     "resort_configuration": {"children_count_in_standard", "free_child_max_age", "quote_validity_minutes",
                              "otp_validity_minutes", "otp_max_attempts", "otp_requests_per_mobile_per_hour",
                              "otp_requests_per_ip_per_hour", "holds_per_customer_per_day", "holds_per_ip_per_hour",
-                             "offline_balance_methods", "resort_cancel_refund_percent"},
+                             "offline_balance_methods", "resort_cancel_refund_percent",
+                             "service_charges_taxable", "early_checkin_charge", "late_checkout_charge",
+                             "security_deposit_amount", "id_copy_retention_days", "late_arrival_alert_hours"},
     "resorts": {"legal_name", "gstin", "billing_address", "state_name", "invoice_prefix"},
     "refunds": {"refund_type"},
     "invoices": {"refund_id", "printed_count"},
@@ -69,7 +77,7 @@ def test_schema_matches_consolidated_spec(runtime_tx):
     assert set(actual) == set(expected), f"table mismatch: {set(actual) ^ set(expected)}"
     for t, cols in expected.items():
         assert actual[t] == cols, f"{t}: {actual[t] ^ cols}"
-    assert len(actual) == 52
+    assert len(actual) == 54
 
 
 def test_api_connects_as_non_owner_runtime_role(runtime_tx):

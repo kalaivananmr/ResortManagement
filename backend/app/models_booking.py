@@ -118,6 +118,9 @@ class Booking(Base):
     cancelled_by: Mapped[str | None]
     cancellation_reason: Mapped[str | None]
     date_change_count: Mapped[int] = mapped_column(default=0)
+    enquiry_id: Mapped[int | None]
+    checked_in_at: Mapped[datetime | None]
+    checked_out_at: Mapped[datetime | None]
     amount_refunded: Mapped[Decimal]
     next_due_at: Mapped[datetime | None]
     payment_state_updated_at: Mapped[datetime | None]
@@ -131,6 +134,10 @@ class BookingGuest(Base):
     guest_name: Mapped[str | None]
     guest_type: Mapped[str]
     age_years: Mapped[int | None]
+    id_document_type: Mapped[str | None]
+    id_document_number: Mapped[str | None]
+    id_verified_by_user_id: Mapped[int | None]
+    id_verified_at: Mapped[datetime | None]
 
 
 class BookingStatusHistory(Base):

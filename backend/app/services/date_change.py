@@ -89,7 +89,9 @@ def quote(db: Session, resort: Resort, booking: Booking, ci: date, co: date, ove
         fee = money(cfg.date_change_fee_value)
     elif cfg.date_change_fee_type == "PERCENT":
         fee = money(q["total"] * cfg.date_change_fee_value / 100)     # DB-051: % of the new stay total
-    new_total = round_total(q["total_before_rounding"] + fee, cfg.rounding_rule)
+    from app.services.pricing import service_tax
+    fee_tax, fee_tax_detail = service_tax(db, resort.id, cfg, ci, fee)
+    new_total = round_total(q["total_before_rounding"] + fee + fee_tax, cfg.rounding_rule)
     paid = booking.amount_paid - booking.amount_refunded
     difference = new_total - booking.total_amount
     due_after = new_total - paid
@@ -108,7 +110,8 @@ def quote(db: Session, resort: Resort, booking: Booking, ci: date, co: date, ove
                                                           "total": booking.total_amount},
             "new": {"check_in": ci, "check_out": co, "nights": q["nights"]},
             "price_list_as_of": as_of, "lines": q["lines"], "subtotal": q["subtotal"], "tax_total": q["tax_total"],
-            "stay_total": q["total"], "fee": fee, "fee_type": cfg.date_change_fee_type, "new_total": new_total,
+            "stay_total": q["total"], "fee": fee, "fee_tax": fee_tax, "fee_tax_detail": fee_tax_detail,
+            "fee_type": cfg.date_change_fee_type, "new_total": new_total,
             "amount_paid": paid, "difference": difference, "amount_due_after": max(due_after, Decimal(0)),
             "refund": refund, "retained": retained, "refund_lower_cost": cfg.refund_lower_date_change_cost,
             "missing_rates": q["missing_rates"], "available": not taken,
@@ -121,7 +124,7 @@ def quote(db: Session, resort: Resort, booking: Booking, ci: date, co: date, ove
 
 def apply(db: Session, resort: Resort, booking: Booking, ci: date, co: date, overrides: dict | None,
           requested_via: str, policy_accepted: bool, actor: int) -> dict:
-    booking = db.scalar(select(Booking).where(Booking.id == booking.id).with_for_update())
+    booking = db.scalar(select(Booking).where(Booking.id == booking.id).with_for_update().execution_options(populate_existing=True))
     qt = quote(db, resort, booking, ci, co, overrides)
     if qt["missing_rates"]:
         nights = ", ".join(f"{m['room']} on {m['date']}" for m in qt["missing_rates"])
@@ -175,12 +178,12 @@ def apply(db: Session, resort: Resort, booking: Booking, ci: date, co: date, ove
     if qt["fee"] > 0:
         db.add(BookingPriceLine(booking_id=booking.id, service_date=ci, line_type="DATE_CHANGE_FEE",
                                 description=f"Date change fee ({cfg.date_change_fee_type.lower()})", quantity=1,
-                                unit_amount=qt["fee"], tax_amount=0, line_total=qt["fee"], created_at=now(),
-                                amendment_id=am.id, tax_detail=[]))
+                                unit_amount=qt["fee"], tax_amount=qt["fee_tax"], line_total=qt["fee"], created_at=now(),
+                                amendment_id=am.id, tax_detail=qt["fee_tax_detail"]))
     old_total = booking.total_amount
     booking.check_in, booking.check_out, booking.inventory_allocation_id = ci, co, new_alloc.id
     booking.subtotal_amount = q["subtotal"] + qt["fee"]
-    booking.tax_amount = q["tax_total"]
+    booking.tax_amount = q["tax_total"] + qt["fee_tax"]
     booking.total_amount = qt["new_total"]
     booking.rounding_adjustment = qt["new_total"] - booking.subtotal_amount - booking.tax_amount
     booking.date_change_count += 1

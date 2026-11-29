@@ -37,9 +37,10 @@ ADMIN_ONLY = ["booking.change_dates", "config.manage", "terms.manage", "users.ma
 ROLE_PERMS = {
     "GUEST": GUEST_PERMS,
     "RESERVATIONS": EMPLOYEE_PERMS,
-    "FRONT_DESK": EMPLOYEE_PERMS + ["invoice.issue"],
+    "FRONT_DESK": EMPLOYEE_PERMS + ["invoice.issue", "id_document.view"],
     "ACCOUNTS": EMPLOYEE_PERMS + ["invoice.issue", "finance.reconcile"],
-    "ADMIN": EMPLOYEE_PERMS + ADMIN_ONLY + ["invoice.issue", "finance.reconcile"],
+    "ADMIN": EMPLOYEE_PERMS + ADMIN_ONLY + ["invoice.issue", "finance.reconcile", "checkin.override",
+                                            "id_document.view"],
 }
 
 CONFIG_V1 = dict(
@@ -74,6 +75,11 @@ CONFIG_V1 = dict(
     # Phase 4 (TEST DATA choices on top of the decisions of 28-29 Nov 2026):
     max_date_changes=2, date_change_horizon_value=6, date_change_horizon_unit="MONTHS",   # D-17g: from booking date
     resort_cancel_refund_percent=Decimal("100"),                                       # D-18: fully paid -> 100 %
+    # Phase 5 (TEST DATA values for settings the business made configurable on 28-29 Nov 2026):
+    service_charges_taxable=False,                         # GST on change fee / early / late charges: off
+    early_checkin_charge=Decimal("1000"), late_checkout_charge=Decimal("1000"),          # D-22
+    security_deposit_amount=Decimal("2000"),                                           # D-23
+    id_copy_retention_days=30, late_arrival_alert_hours=2,                             # D-20, D-21
     # standard_guest_count NULL = sum of the rooms' standard counts.
 )
 
@@ -159,7 +165,7 @@ def _main(reset: bool) -> None:
         seed_phase3(c, rid)
         c.execute(text("INSERT INTO audit_logs (resort_id, entity_name, entity_id, action, after_data) "
                        "VALUES (:r, 'system', 'seed', 'SEED', CAST(:a AS jsonb))"),
-                  {"r": rid, "a": '{"note": "Phase 1-4 seed data loaded", "reset": %s}' % str(reset).lower()})
+                  {"r": rid, "a": '{"note": "Phase 1-5 seed data loaded", "reset": %s}' % str(reset).lower()})
     print(f"Seed complete for resort {settings.resort_code} (reset={reset})")
 
 

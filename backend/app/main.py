@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.db import SessionLocal, engine
-from app.routers import admin, admin_pricing, booking, changes, common, finance, payments_api, staff
+from app.routers import admin, admin_pricing, booking, changes, common, finance, operations_api, payments_api, staff
 from app.services.audit import correlation_id_var
 from app.services import messaging, payments
 from app.services.inventory import expire_holds
@@ -44,6 +44,8 @@ def run_hourly_once() -> None:
     from app.services.config_service import resort_today
     with SessionLocal() as db:
         payments.pending_bill_sweep(db)
+        from app.services.operations import purge_id_copies
+        purge_id_copies(db)                      # D-20 retention
         resort = get_resort(db)
         day = resort_today(db, resort.id) - timedelta(days=1)
         if not db.execute(sa_text("SELECT 1 FROM resort_app.reconciliation_runs WHERE settlement_date = :d"),
@@ -75,8 +77,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Lakshmi Resort Booking Management API",
-    version="0.4.0-phase4",
-    description="Phases 1-4 (Foundation, Booking engine, Payments, Cancellation & date change) of the Resort Booking Management System, spec v2.0.",
+    version="0.5.0-phase5",
+    description="Phases 1-5 (Foundation, Booking engine, Payments, Cancellation & date change, Operations) of the Resort Booking Management System, spec v2.0.",
     lifespan=lifespan,
 )
 
@@ -120,3 +122,5 @@ app.include_router(finance.router)
 app.include_router(changes.staff)
 app.include_router(changes.admin)
 app.include_router(changes.guest)
+app.include_router(operations_api.router)
+app.include_router(operations_api.reports_router)
