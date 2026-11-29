@@ -74,3 +74,4 @@ The business answer is given as written; "Interpretation" is how it will be buil
 - GST on the date-change fee: **keep it configurable**. Built as the setting "charge GST on service charges" (also covers early check-in and late check-out), using tax rules for SERVICE.
 - D-22: the early check-in / late check-out charge is an **admin setting**.
 - Phase 5 (operations) built 29 Nov 2026 with D-20, D-21, D-22 and D-23.
+- Phase 6 (food) built 29 Nov 2026 with items 5, 6 and 7 and D-31, D-32 and D-33: per-person prices (fixed package and complimentary also possible); deadline = check-in time minus the set hours; after it, only an Administrator may change meals, with a reason, and only while "allow late meal changes" is on; a date change removes the meals of the old dates. Food GST in the test data is CGST 2.5% + SGST 2.5% (SAC 996331): **to be confirmed by the resort's accountant**.

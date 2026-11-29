@@ -6,6 +6,7 @@ import { ApiError, api, get, send } from '../api'
 import { Countdown, QuoteView, StayForm, defaultStay, fmtDate, useRooms, type Quote, type Stay } from '../booking'
 import { inr, useScrollIntoView } from '../ui'
 import { BookingStatusView, PayPanel } from './GuestPayment'
+import { GuestMeals, MealPicker, type FoodSel } from './Food'
 
 type Docs = Record<'TERMS' | 'HOUSE_RULES' | 'PRIVACY_NOTICE', { version: string; rendered: string | null }>
 type Held = {
@@ -42,6 +43,7 @@ function BookingFlow() {
   const rooms = useRooms()
   const [stay, setStay] = useState<Stay>(defaultStay())
   const [quote, setQuote] = useState<Quote | null>(null)
+  const [food, setFood] = useState<FoodSel[]>([])
   const [err, setErr] = useState('')
   const [mobile, setMobile] = useState('')
   const [name, setName] = useState('')
@@ -67,7 +69,7 @@ function BookingFlow() {
       setErr(d?.errors?.length ? d.errors.join(' · ') : ae.message)
     }
   }
-  const getQuote = () => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', stay)))
+  const getQuote = () => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', { ...stay, food })))
   const requestOtp = () => run(async () => setOtpInfo(await send('POST', '/api/auth/otp/request', { mobile })))
   const verifyOtp = () =>
     run(async () => {
@@ -80,7 +82,7 @@ function BookingFlow() {
       const r = await api<Held>('/api/holds', {
         method: 'POST',
         headers: { 'X-Guest-Token': token!, 'Idempotency-Key': crypto.randomUUID() },
-        body: JSON.stringify({ ...stay, full_name: name, accept_terms: accept }),
+        body: JSON.stringify({ ...stay, food, full_name: name, accept_terms: accept }),
       })
       setHeld(r)
     })
@@ -106,13 +108,19 @@ function BookingFlow() {
               <div className="card"><div className="k">Non-refundable advance</div><div className="v">{inr(held.price.non_refundable)}</div></div>
             </div>
             <p>Accepted: {held.terms_accepted.map((t) => `${t.document.replace('_', ' ').toLowerCase()} ${t.version}`).join(', ')}.</p>
+            {token && <GuestMeals reference={held.reference} token={token} />}
             {quote && token && <PayPanel reference={held.reference} token={token} total={Number(held.price.total)} advance={Number(quote.payment_options.ADVANCE.pay_now)} />}
           </div>
         ) : (
           <>
             <section className="panel">
               <h2>1. Dates, rooms and guests</h2>
-              <StayForm value={stay} onChange={(s) => { setStay(s); setQuote(null) }} rooms={rooms} />
+              <StayForm value={stay} onChange={(s) => { setStay(s); setQuote(null); if (s.check_in !== stay.check_in || s.check_out !== stay.check_out) setFood([]) }} rooms={rooms} />
+              <details className="doc-box" data-testid="meals-step" style={{ marginTop: 12 }}>
+                <summary>Meals (optional){food.length ? ` — ${food.length} chosen` : ''}</summary>
+                <MealPicker checkIn={stay.check_in} checkOut={stay.check_out} guests={stay.adults + stay.child_ages.length} value={food}
+                  onChange={(f) => { setFood(f); setQuote(null) }} />
+              </details>
               <button data-testid="get-quote" onClick={getQuote} style={{ marginTop: 12 }}>See price</button>
             </section>
             {quote && (

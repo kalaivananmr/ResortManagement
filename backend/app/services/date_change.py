@@ -106,7 +106,10 @@ def quote(db: Session, resort: Resort, booking: Booking, ci: date, co: date, ove
     taken = [c for c in inventory.conflicts(db, resort.id, [r["id"] for r in q["rooms"]], ci, co)
              if c["allocation_id"] != own]
     policy = payments.current_policy(db, resort.id)
-    return {"reference": booking.booking_reference, "old": {"check_in": booking.check_in, "check_out": booking.check_out,
+    from app.models_booking import current_lines_filter
+    food_total = sum((ln.line_total + ln.tax_amount for ln in db.scalars(select(BookingPriceLine).where(
+        current_lines_filter(booking.id))) if ln.line_type == "FOOD"), Decimal(0))
+    return {"reference": booking.booking_reference, "food_removed": food_total, "old": {"check_in": booking.check_in, "check_out": booking.check_out,
                                                           "total": booking.total_amount},
             "new": {"check_in": ci, "check_out": co, "nights": q["nights"]},
             "price_list_as_of": as_of, "lines": q["lines"], "subtotal": q["subtotal"], "tax_total": q["tax_total"],
@@ -181,6 +184,8 @@ def apply(db: Session, resort: Resort, booking: Booking, ci: date, co: date, ove
                                 unit_amount=qt["fee"], tax_amount=qt["fee_tax"], line_total=qt["fee"], created_at=now(),
                                 amendment_id=am.id, tax_detail=qt["fee_tax_detail"]))
     old_total = booking.total_amount
+    from app.services.food import clear_for_date_change
+    clear_for_date_change(db, booking, actor)     # meals for the old dates no longer apply; choose meals again
     booking.check_in, booking.check_out, booking.inventory_allocation_id = ci, co, new_alloc.id
     booking.subtotal_amount = q["subtotal"] + qt["fee"]
     booking.tax_amount = q["tax_total"] + qt["fee_tax"]

@@ -20,6 +20,7 @@ REPORTS = {
     "cancellations": ("Cancellations and no-shows", "reports.view"),
     "payments": ("Payments and refunds", "finance.reconcile"),
     "gst-summary": ("Tax (GST) summary for filing", "finance.reconcile"),
+    "kitchen-sheet": ("Daily kitchen meal sheet", "reports.view"),
 }
 
 
@@ -29,6 +30,15 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
     if end < start:
         raise HTTPException(422, "The end date is before the start date")
     p = {"r": resort.id, "s": start, "e": end}
+    if code == "kitchen-sheet":
+        from app.services.food import kitchen_sheet
+        ks = kitchen_sheet(db, resort, start, end)
+        cols = ["Date", "Meal", "Option", "Persons", "Bookings (persons, rooms, dietary notes)"]
+        rows = [[e["date"], e["meal"], e["option"], e["persons"],
+                 "; ".join(f"{b['reference']} {b['guest']} ({b['persons']}, {b['rooms']}"
+                           f"{', ' + b['instructions'] if b['instructions'] else ''})" for b in e["bookings"])]
+                for e in ks["lines"]]
+        return {"code": code, "title": REPORTS[code][0], "start": start, "end": end, "columns": cols, "rows": rows}
     if code == "arrivals-departures":
         cols = ["Movement", "Date", "Reference", "Guest", "Mobile", "Rooms", "Guests", "Status", "Payment state", "Amount due"]
         rows = db.execute(text("""

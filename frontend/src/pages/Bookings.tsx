@@ -6,6 +6,7 @@ import { ErrorPanel, Page, fmtDateTime, inr, useApi } from '../ui'
 import { PaymentPanel, stateBadge, type Doc, type PaymentDetail } from './StaffPayments'
 import { AmendmentList, CancelPanel, DateChangePanel } from './Changes'
 import { OperationsPanel } from './Operations'
+import { MealsPanel } from './Food'
 
 type Row = {
   reference: string; status: string; channel: string; check_in: string; check_out: string; guest_count: number
@@ -117,6 +118,7 @@ export function BookingDetail() {
       {data.status === 'CANCELLED' && <div className="banner warn" data-testid="cancelled-banner">Cancelled {data.cancelled_by === 'RESORT' ? 'by the resort' : 'at the guest\'s request'}: {data.cancellation_reason}</div>}
       <PaymentPanel reference={data.reference} status={data.status} pd={data.payment_detail} docs={data.documents} checkOut={data.check_out} reload={reload} />
       <OperationsPanel d={data as never} reload={reload} />
+      <MealsPanel reference={data.reference} status={data.status} guests={(data as unknown as { guests: { total: number } }).guests.total} reload={reload} />
       <DateChangePanel reference={data.reference} status={data.status} reload={reload} />
       <CancelPanel reference={data.reference} status={data.status} reload={reload} />
       <AmendmentList items={data.amendments} />

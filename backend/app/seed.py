@@ -29,10 +29,11 @@ GUEST_PERMS = ["booking.create_first", "booking.view_own", "booking.request_chan
 EMPLOYEE_PERMS = ["occupancy.check", "terms.accept", "booking.create_on_behalf", "booking.view_all",
                   "booking.amend", "booking.cancel_on_behalf", "booking.resort_cancel", "booking.check_in_out",
                   "date_block.manage", "payment_link.manage", "payment.record_offline",
-                  "payment.verify_offline", "refund.process", "food.override_deadline",
+                  "payment.verify_offline", "refund.process",
                   "enquiry.manage", "reports.view"]
 ADMIN_ONLY = ["booking.change_dates", "config.manage", "terms.manage", "users.manage", "audit.view",
-              "refund.approve"]   # D-29 (decided): every refund needs Administrator approval
+              "refund.approve",   # D-29 (decided): every refund needs Administrator approval
+              "food.override_deadline"]   # item 7: late food changes are approved by an Administrator
 
 ROLE_PERMS = {
     "GUEST": GUEST_PERMS,
@@ -80,6 +81,7 @@ CONFIG_V1 = dict(
     early_checkin_charge=Decimal("1000"), late_checkout_charge=Decimal("1000"),          # D-22
     security_deposit_amount=Decimal("2000"),                                           # D-23
     id_copy_retention_days=30, late_arrival_alert_hours=2,                             # D-20, D-21
+    food_late_change_allowed=True,                                                     # item 7 (admin-set)
     # standard_guest_count NULL = sum of the rooms' standard counts.
 )
 
@@ -163,9 +165,10 @@ def _main(reset: bool) -> None:
                       {"r": rid, "d": doc, "t": content, "e": eff})
         seed_phase2(c, rid)
         seed_phase3(c, rid)
+        seed_phase6(c, rid)
         c.execute(text("INSERT INTO audit_logs (resort_id, entity_name, entity_id, action, after_data) "
                        "VALUES (:r, 'system', 'seed', 'SEED', CAST(:a AS jsonb))"),
-                  {"r": rid, "a": '{"note": "Phase 1-5 seed data loaded", "reset": %s}' % str(reset).lower()})
+                  {"r": rid, "a": '{"note": "Phase 1-6 seed data loaded", "reset": %s}' % str(reset).lower()})
     print(f"Seed complete for resort {settings.resort_code} (reset={reset})")
 
 
@@ -190,6 +193,33 @@ def seed_phase3(c, rid: int) -> None:
         c.execute(text("INSERT INTO cancellation_policy_tiers (policy_id, tier_number, min_hours_before_checkin, "
                        "max_hours_before_checkin, refund_percentage, applies_to) VALUES (:p, :n, :lo, :hi, :pct, 'BOTH')"),
                   {"p": pid, "n": n, "lo": lo, "hi": hi, "pct": pct})
+
+
+# ---- Phase 6 TEST DATA: menus (A8.1 examples), per-person prices (item 6), food tax (accountant to confirm) ----
+FOOD = {  # meal: (display name, served on arrival day, served on departure day, [(option, price per person)])
+    "BREAKFAST": ("Breakfast", False, True, [("South Indian", "250"), ("North Indian", "250"), ("Continental", "300")]),
+    "LUNCH": ("Lunch", True, False, [("South Indian Meals", "450"), ("North Indian Meals", "450"), ("Variety Rice", "350")]),
+    "DINNER": ("Dinner", True, False, [("South Indian", "450"), ("North Indian", "450"), ("Special Dinner", "750")]),
+}
+
+
+def seed_phase6(c, rid: int) -> None:
+    if c.execute(text("SELECT 1 FROM food_meals WHERE resort_id = :r"), {"r": rid}).first():
+        return
+    for meal_type, (name, arrival, departure, options) in FOOD.items():
+        mid = c.execute(text("INSERT INTO food_meals (resort_id, meal_type, display_name, available_on_arrival_day, "
+                             "available_on_departure_day) VALUES (:r, CAST(:t AS meal_type), :n, :a, :d) RETURNING id"),
+                        {"r": rid, "t": meal_type, "n": name, "a": arrival, "d": departure}).scalar()
+        for n, (opt, price) in enumerate(options, start=1):
+            oid = c.execute(text("INSERT INTO food_menu_options (meal_id, option_number, option_name) "
+                                 "VALUES (:m, :n, :o) RETURNING id"), {"m": mid, "n": n, "o": opt}).scalar()
+            c.execute(text("INSERT INTO food_pricing_rules (menu_option_id, pricing_type, amount, valid_from, recorded_at) "
+                           "VALUES (:o, 'PER_PERSON', :a, :f, :rec)"),
+                      {"o": oid, "a": Decimal(price), "f": PRICE_FROM, "rec": PRICE_RECORDED})
+    for name, rate in (("CGST", "2.5"), ("SGST", "2.5")):
+        c.execute(text("INSERT INTO tax_rules (resort_id, tax_name, tax_rate, calculation_mode, applies_to, valid_from, "
+                       "sac_code) VALUES (:r, :n, :t, 'EXCLUSIVE', 'FOOD', :f, '996331')"),
+                  {"r": rid, "n": name, "t": Decimal(rate), "f": PRICE_FROM})
 
 
 def seed_phase2(c, rid: int) -> None:

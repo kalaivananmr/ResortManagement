@@ -15,6 +15,7 @@ from app.auth import get_resort
 from app.db import get_db
 from app.models_booking import Booking
 from app.services import holds, inventory, otp, terms_service
+from app.services.food import FoodIn
 from app.services.pricing import StayRequest, active_rooms, build_quote
 
 router = APIRouter(prefix="/api", tags=["booking (customer)"])
@@ -33,13 +34,15 @@ class StayIn(BaseModel):
     whole_resort: bool = False
     adults: int = Field(ge=0, le=100)
     child_ages: list[int] = Field(default_factory=list, max_length=50)
+    food: list[FoodIn] = Field(default_factory=list, max_length=200)    # meal choices (A8.3)
 
     def to_request(self) -> StayRequest:
         for a in self.child_ages:
             if a < 0 or a > 17:
                 raise HTTPException(422, "Child ages must be between 0 and 17")
         return StayRequest(check_in=self.check_in, check_out=self.check_out, adults=self.adults,
-                           child_ages=self.child_ages, room_ids=self.room_ids, whole_resort=self.whole_resort)
+                           child_ages=self.child_ages, room_ids=self.room_ids, whole_resort=self.whole_resort,
+                           food=self.food)
 
 
 class OtpRequestIn(BaseModel):

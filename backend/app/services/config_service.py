@@ -42,6 +42,8 @@ EDITABLE_FIELDS = [
     # Phase 5 (D-20, D-21, D-22, D-23; GST on service charges configurable)
     "service_charges_taxable", "early_checkin_charge", "late_checkout_charge", "security_deposit_amount",
     "id_copy_retention_days", "late_arrival_alert_hours",
+    # Phase 6 (item 7)
+    "food_late_change_allowed",
 ]
 
 
@@ -107,6 +109,7 @@ class ConfigValues(BaseModel):
     security_deposit_amount: Decimal | None = Field(default=None, gt=0)
     id_copy_retention_days: int | None = Field(default=None, gt=0, le=3650)
     late_arrival_alert_hours: int = Field(default=2, ge=0, le=48)
+    food_late_change_allowed: bool = True
 
     @model_validator(mode="after")
     def _cross_field(self):

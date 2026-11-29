@@ -44,7 +44,8 @@ const SECTIONS: { title: string; fields: F[] }[] = [
       { key: 'balance_deadline_value', label: 'Hours / days before check-in', kind: 'int' },
       { key: 'offline_balance_methods', label: 'Balance at the resort (offline)', kind: 'select', options: ['UPI_CASH', 'UPI', 'CASH'], help: 'Decided (D-26). Not set = not accepted' },
       { key: 'rounding_rule', label: 'Money rounding rule', kind: 'select', options: ['NEAREST_10', 'NEAREST_1', 'NONE'], help: 'Decided (D-28): total rounded to the nearest ₹10' },
-      { key: 'food_selection_cutoff_hours', label: 'Food selection cut-off (hours before check-in)', kind: 'int', required: true },
+      { key: 'food_selection_cutoff_hours', label: 'Food selection cut-off (hours before check-in)', kind: 'int', required: true, help: 'Decided (item 7): set by the admin' },
+      { key: 'food_late_change_allowed', label: 'Allow late meal changes (Administrator approval)', kind: 'bool', help: 'Decided (item 7). Off = no changes after the deadline' },
     ],
   },
   {

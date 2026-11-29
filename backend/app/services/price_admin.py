@@ -338,7 +338,10 @@ def add_tax(db: Session, resort: Resort, body: TaxRuleIn, actor: int) -> TaxRule
     """A rate change is a new rule from a date; the old rule is ended (rates are never edited)."""
     for o in db.scalars(select(TaxRule).where(TaxRule.resort_id == resort.id, TaxRule.is_active.is_(True),
                                               TaxRule.tax_name == body.tax_name)):
-        same_scope = o.applies_to == body.applies_to or "ALL" in (o.applies_to, body.applies_to)
+        # FOOD and SERVICE are taxed only by their own rules; ALL covers rooms and extra-guest charges.
+        separate = {"FOOD", "SERVICE"}
+        same_scope = o.applies_to == body.applies_to or (
+            "ALL" in (o.applies_to, body.applies_to) and not ({o.applies_to, body.applies_to} & separate))
         if same_scope and _overlap(o.valid_from, o.valid_to, body.valid_from, body.valid_to) and _bands_overlap(body, o):
             raise HTTPException(409, f"{o.tax_name} already applies to the same charges, dates and value band "
                                      f"(rule #{o.id}). End that rule first.")

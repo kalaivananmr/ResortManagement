@@ -10,7 +10,8 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.db import SessionLocal, engine
-from app.routers import admin, admin_pricing, booking, changes, common, finance, operations_api, payments_api, staff
+from app.routers import (admin, admin_pricing, booking, changes, common, finance, food_api, operations_api,
+                         payments_api, staff)
 from app.services.audit import correlation_id_var
 from app.services import messaging, payments
 from app.services.inventory import expire_holds
@@ -77,8 +78,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Lakshmi Resort Booking Management API",
-    version="0.5.0-phase5",
-    description="Phases 1-5 (Foundation, Booking engine, Payments, Cancellation & date change, Operations) of the Resort Booking Management System, spec v2.0.",
+    version="0.6.0-phase6",
+    description="Phases 1-6 (Foundation, Booking engine, Payments, Cancellation & date change, Operations, Food) of the Resort Booking Management System, spec v2.0.",
     lifespan=lifespan,
 )
 
@@ -124,3 +125,6 @@ app.include_router(changes.admin)
 app.include_router(changes.guest)
 app.include_router(operations_api.router)
 app.include_router(operations_api.reports_router)
+app.include_router(food_api.public)
+app.include_router(food_api.staff)
+app.include_router(food_api.admin)

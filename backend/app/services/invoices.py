@@ -79,7 +79,8 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
         "stay": {"reference": booking.booking_reference, "check_in": str(booking.check_in),
                  "check_out": str(booking.check_out), "nights": (booking.check_out - booking.check_in).days,
                  "guests": booking.guest_count},
-        "lines": [{"date": str(ln.service_date), "description": ln.description, "sac": SAC_ACCOMMODATION,
+        "lines": [{"date": str(ln.service_date), "description": ln.description,
+                   "sac": "996331" if ln.line_type == "FOOD" else SAC_ACCOMMODATION,
                    "quantity": str(ln.quantity), "rate": str(ln.unit_amount), "amount": str(ln.line_total),
                    "tax": str(ln.tax_amount)} for ln in lines],
         "taxes": [{"tax_name": k[0], "rate": str(k[1]), "taxable": str(v["taxable"]), "amount": str(money(v["amount"]))}

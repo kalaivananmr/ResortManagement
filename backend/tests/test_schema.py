@@ -54,7 +54,9 @@ PHASE2_COLUMNS = {
                              "otp_requests_per_ip_per_hour", "holds_per_customer_per_day", "holds_per_ip_per_hour",
                              "offline_balance_methods", "resort_cancel_refund_percent",
                              "service_charges_taxable", "early_checkin_charge", "late_checkout_charge",
-                             "security_deposit_amount", "id_copy_retention_days", "late_arrival_alert_hours"},
+                             "security_deposit_amount", "id_copy_retention_days", "late_arrival_alert_hours",
+                             "food_late_change_allowed"},
+    "booking_food_selections": {"updated_at", "updated_by_user_id"},
     "resorts": {"legal_name", "gstin", "billing_address", "state_name", "invoice_prefix"},
     "refunds": {"refund_type"},
     "invoices": {"refund_id", "printed_count"},
@@ -207,10 +209,10 @@ def test_db009_tenth_cancellation_tier_rejected(runtime_tx):
 
 def test_db010_tenth_menu_option_rejected(runtime_tx):
     """DB-010: a meal may contain at most nine options."""
-    rid = runtime_tx.execute(text("SELECT id FROM resorts LIMIT 1")).scalar()
-    mid = runtime_tx.execute(text("INSERT INTO food_meals (resort_id, meal_type, display_name) "
-                                  "VALUES (:r, 'BREAKFAST', 'Breakfast') RETURNING id"), {"r": rid}).scalar()
-    for n in range(1, 10):
+    mid = runtime_tx.execute(text("SELECT id FROM food_meals WHERE meal_type = 'BREAKFAST'")).scalar()
+    used = set(runtime_tx.execute(text("SELECT option_number FROM food_menu_options WHERE meal_id = :m"),
+                                  {"m": mid}).scalars())
+    for n in (n for n in range(1, 10) if n not in used):          # fill up to nine options
         runtime_tx.execute(text("INSERT INTO food_menu_options (meal_id, option_number, option_name) "
                                 "VALUES (:m, :n, :o)"), {"m": mid, "n": n, "o": f"Option {n}"})
     _expect(runtime_tx, "INSERT INTO food_menu_options (meal_id, option_number, option_name) "

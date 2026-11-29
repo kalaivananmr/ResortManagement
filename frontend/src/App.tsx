@@ -19,6 +19,7 @@ import Pricing from './pages/Pricing'
 import SmsOutbox from './pages/SmsOutbox'
 import { PoliciesPage, RequestsPage } from './pages/Changes'
 import { CheckIn, Enquiries, FrontDesk, Reports } from './pages/Operations'
+import { FoodAdmin, KitchenSheet } from './pages/Food'
 import { DocumentPrint, OfflineQueue, PaymentLinks, ReceiptView, Reconciliation, RefundApprovals } from './pages/StaffPayments'
 
 function Callback() {
@@ -94,7 +95,7 @@ export default function App() {
       <div className="shell">
         <nav className="sidebar">
           <div className="brand">
-            Lakshmi Resort<small>Booking Management · Phase 5</small>
+            Lakshmi Resort<small>Booking Management · Phase 6</small>
           </div>
           <NavLink to="/" end>Dashboard</NavLink>
           <NavLink to="/house-rules">House rules</NavLink>
@@ -114,6 +115,7 @@ export default function App() {
               {can(me, 'payment.verify_offline') && <NavLink to="/offline-payments">Offline payments</NavLink>}
               {can(me, 'finance.reconcile') && <NavLink to="/reconciliation">Reconciliation</NavLink>}
               {can(me, 'reports.view') && <NavLink to="/reports">Reports</NavLink>}
+              {can(me, 'reports.view') && <NavLink to="/kitchen-sheet">Kitchen meal sheet</NavLink>}
             </>
           )}
           {admin && (
@@ -121,6 +123,7 @@ export default function App() {
               <div className="nav-group">Administration</div>
               <NavLink to="/admin/configuration">Resort configuration</NavLink>
               <NavLink to="/admin/pricing">Rooms &amp; pricing</NavLink>
+              <NavLink to="/admin/food">Food menu</NavLink>
               <NavLink to="/admin/cancellation-policy">Cancellation policy</NavLink>
               <NavLink to="/admin/terms">Terms &amp; house rules</NavLink>
               <NavLink to="/admin/access">Users, roles &amp; permissions</NavLink>
@@ -162,6 +165,8 @@ export default function App() {
             <Route path="/bookings/:reference/check-in" element={<CheckIn />} />
             <Route path="/enquiries" element={<Enquiries />} />
             <Route path="/reports" element={<Reports />} />
+            <Route path="/kitchen-sheet" element={<KitchenSheet />} />
+            <Route path="/admin/food" element={<FoodAdmin />} />
             <Route path="/payment-links" element={<PaymentLinks />} />
             <Route path="/offline-payments" element={<OfflineQueue />} />
             <Route path="/reconciliation" element={<Reconciliation />} />

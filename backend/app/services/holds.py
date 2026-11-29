@@ -96,6 +96,11 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
     if not accept_terms:
         raise HTTPException(422, "The terms and house rules must be accepted before dates can be held (A5.11)")
 
+    if req.food:   # A8.4: food choices close at the deadline; after it the resort adds meals
+        from app.services.food import deadline
+        if datetime.now(timezone.utc) > deadline(db, resort, req.check_in):
+            raise HTTPException(422, "Food choices for these dates have closed. Book without meals; the resort can "
+                                     "add meals for you.")
     inventory.expire_holds(db)  # B8.2: clear stale holds before trying to allocate
     quote = build_quote(db, resort, req)
     cfg = effective_config(db, resort.id)
@@ -141,6 +146,9 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
             tax_amount=ln["tax_amount"], line_total=ln["line_total"], source_rule_id=ln["source_rule_id"],
             room_id=ln["room_id"], created_at=now,
             tax_detail=[{**d, "rate": str(d["rate"]), "amount": str(d["amount"])} for d in ln["tax_detail"]]))
+    if req.food:
+        from app.services.food import save_selections
+        save_selections(db, booking, req.food, ctx.actor_user_id)
     for v, rendered in docs:
         db.add(BookingTermsAcceptance(booking_id=booking.id, terms_version_id=v.id, accepted_via=ctx.channel,
                                       accepted_by=ctx.accepted_by, staff_user_id=ctx.actor_user_id,

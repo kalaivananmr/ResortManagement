@@ -148,6 +148,7 @@ class StayRequest:
     child_ages: list[int] = field(default_factory=list)
     room_ids: list[int] = field(default_factory=list)
     whole_resort: bool = False
+    food: list = field(default_factory=list)        # meal choices (A8.3), validated and priced with the stay
 
 
 def active_rooms(db: Session, resort_id: int) -> list[Room]:
@@ -367,6 +368,12 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
                         "tax": sum((ln["tax_amount"] for ln in night_lines), Decimal(0)),
                         "per_room_value": unit_value,
                         "package": package is not None})
+    food_lines_ = []
+    if req.food:
+        from app.services.food import food_lines
+        food_lines_, food_errors = food_lines(db, resort, req.check_in, req.check_out, g["total"], req.food, as_of)
+        errors += food_errors
+        lines += food_lines_
     if min_nights_needed and len(nights) < min_nights_needed:
         errors.append(f"These dates need a minimum stay of {min_nights_needed} nights")
     if errors:
@@ -398,7 +405,7 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
         "subtotal": subtotal, "discount_total": Decimal(0), "tax_total": tax_total,
         "total_before_rounding": gross, "rounding_adjustment": total - gross, "rounding_rule": cfg.rounding_rule,
         "total": total, "tax_mode": "EXCLUSIVE", "tax_summary": list(tax_summary.values()),
-        "food_total": Decimal(0), "food_note": "Food is added in Phase 6",
+        "food_total": sum((ln["line_total"] for ln in food_lines_), Decimal(0)),
         "payment_options": {
             "ADVANCE": {"pay_now": advance, "balance": total - advance, "non_refundable": advance},
             "FULL": {"pay_now": total, "balance": Decimal(0), "non_refundable": advance},
