@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
 import { ApiError, get } from './api'
 import { currentUser, signIn, signOut, userManager } from './auth'
-import { MeContext, can, type Me } from './ui'
+import { MeContext, can, type Me , useApi } from './ui'
 import Dashboard from './pages/Dashboard'
 import Configuration from './pages/Configuration'
 import Terms from './pages/Terms'
@@ -20,6 +20,7 @@ import SmsOutbox from './pages/SmsOutbox'
 import { PoliciesPage, RequestsPage } from './pages/Changes'
 import { CheckIn, Enquiries, FrontDesk, Reports } from './pages/Operations'
 import { FoodAdmin, KitchenSheet } from './pages/Food'
+import { ChatbotAdmin, WhatsAppInbox, WhatsAppSimulator } from './pages/WhatsApp'
 import { DocumentPrint, OfflineQueue, PaymentLinks, ReceiptView, Reconciliation, RefundApprovals } from './pages/StaffPayments'
 
 function Callback() {
@@ -57,6 +58,13 @@ function Login() {
   )
 }
 
+/** Handovers waiting for staff (A12.4: "Handover assigned" shown in the staff app). */
+function WaBadge() {
+  const { data, reload } = useApi<{ waiting: number }>('/api/staff/whatsapp/summary')
+  useEffect(() => { const t = setInterval(reload, 15000); return () => clearInterval(t) }, [reload])
+  return data?.waiting ? <span className="badge bad" data-testid="wa-waiting">{data.waiting}</span> : null
+}
+
 export default function App() {
   const [me, setMe] = useState<Me | null>(null)
   const [state, setState] = useState<'loading' | 'anon' | 'ready' | 'error'>('loading')
@@ -64,9 +72,10 @@ export default function App() {
   const isCallback = window.location.pathname === '/callback'
   // Public guest booking page only; staff pages such as /bookings must not match.
   const isPublic = window.location.pathname === '/book' || window.location.pathname === '/book/'
+  const isSim = window.location.pathname === '/wa-sim'
 
   useEffect(() => {
-    if (isCallback || isPublic) return
+    if (isCallback || isPublic || isSim) return
     currentUser().then(async (u) => {
       if (!u) return setState('anon')
       try {
@@ -81,9 +90,10 @@ export default function App() {
         setState('error')
       }
     })
-  }, [isCallback, isPublic])
+  }, [isCallback, isPublic, isSim])
 
   if (isPublic) return <PublicBooking />
+  if (isSim) return <WhatsAppSimulator />
   if (isCallback) return <Routes><Route path="/callback" element={<Callback />} /></Routes>
   if (state === 'loading') return <div className="center-screen"><div className="login-card">Loading…</div></div>
   if (state === 'anon') return <Login />
@@ -95,7 +105,7 @@ export default function App() {
       <div className="shell">
         <nav className="sidebar">
           <div className="brand">
-            Lakshmi Resort<small>Booking Management · Phase 6</small>
+            Lakshmi Resort<small>Booking Management · Phase 7</small>
           </div>
           <NavLink to="/" end>Dashboard</NavLink>
           <NavLink to="/house-rules">House rules</NavLink>
@@ -105,6 +115,7 @@ export default function App() {
               <div className="nav-group">Bookings</div>
               {can(me, 'booking.check_in_out') && <NavLink to="/front-desk">Front desk</NavLink>}
               {can(me, 'enquiry.manage') && <NavLink to="/enquiries">Enquiries</NavLink>}
+              {can(me, 'enquiry.manage') && <NavLink to="/whatsapp">WhatsApp inbox <WaBadge /></NavLink>}
               <NavLink to="/availability">Availability</NavLink>
               {can(me, 'booking.create_on_behalf') && <NavLink to="/new-booking">New phone booking</NavLink>}
               <NavLink to="/bookings">Bookings &amp; holds</NavLink>
@@ -124,6 +135,7 @@ export default function App() {
               <NavLink to="/admin/configuration">Resort configuration</NavLink>
               <NavLink to="/admin/pricing">Rooms &amp; pricing</NavLink>
               <NavLink to="/admin/food">Food menu</NavLink>
+              <NavLink to="/admin/chatbot">Chatbot &amp; messages</NavLink>
               <NavLink to="/admin/cancellation-policy">Cancellation policy</NavLink>
               <NavLink to="/admin/terms">Terms &amp; house rules</NavLink>
               <NavLink to="/admin/access">Users, roles &amp; permissions</NavLink>
@@ -167,6 +179,8 @@ export default function App() {
             <Route path="/reports" element={<Reports />} />
             <Route path="/kitchen-sheet" element={<KitchenSheet />} />
             <Route path="/admin/food" element={<FoodAdmin />} />
+            <Route path="/whatsapp" element={<WhatsAppInbox />} />
+            <Route path="/admin/chatbot" element={<ChatbotAdmin />} />
             <Route path="/payment-links" element={<PaymentLinks />} />
             <Route path="/offline-payments" element={<OfflineQueue />} />
             <Route path="/reconciliation" element={<Reconciliation />} />

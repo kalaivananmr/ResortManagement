@@ -36,7 +36,15 @@ class Settings(BaseSettings):
     public_api_url: str = "http://localhost:8010"   # used in links the guest's browser opens
     public_web_url: str = "http://localhost:5180"
     email_provider: str = "dummy"           # email service not chosen yet
-    whatsapp_provider: str = "dummy"        # Meta WhatsApp Cloud API arrives in Phase 7
+    # WhatsApp (item 11 decided: Meta WhatsApp Cloud API, number owned by the resort). Until the resort's
+    # Meta Business account is set up, the SIMULATOR is used: nothing leaves the server; a simulator page
+    # plays the guest's phone and sends signed Meta-format webhooks.
+    whatsapp_provider: str = "simulator"    # "simulator" (or "dummy") or "meta"
+    whatsapp_api_version: str = "v21.0"
+    whatsapp_phone_number_id: str = ""
+    whatsapp_access_token: str = ""
+    whatsapp_app_secret: str = "dev-only-whatsapp-app-secret"      # signs webhooks (X-Hub-Signature-256)
+    whatsapp_verify_token: str = "dev-only-whatsapp-verify-token"  # webhook subscription check
 
     # D-20: copies of guests' photo IDs are encrypted with this key (Fernet). Production: set ID_COPY_KEY.
     id_copy_key: str = "ZGV2LW9ubHktaWQtY29weS1rZXktY2hhbmdlLW1lITE="

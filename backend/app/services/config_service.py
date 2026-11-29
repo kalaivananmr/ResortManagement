@@ -44,6 +44,8 @@ EDITABLE_FIELDS = [
     "id_copy_retention_days", "late_arrival_alert_hours",
     # Phase 6 (item 7)
     "food_late_change_allowed",
+    # Phase 7 (D-35)
+    "staff_hours_start", "staff_hours_end", "chatbot_enabled", "chatbot_unanswered_limit",
 ]
 
 
@@ -110,6 +112,10 @@ class ConfigValues(BaseModel):
     id_copy_retention_days: int | None = Field(default=None, gt=0, le=3650)
     late_arrival_alert_hours: int = Field(default=2, ge=0, le=48)
     food_late_change_allowed: bool = True
+    staff_hours_start: time = time(10, 0)
+    staff_hours_end: time = time(18, 0)
+    chatbot_enabled: bool = True
+    chatbot_unanswered_limit: int = Field(default=2, ge=1, le=5)
 
     @model_validator(mode="after")
     def _cross_field(self):
@@ -123,6 +129,8 @@ class ConfigValues(BaseModel):
                 raise ValueError(f"{part.replace('_', ' ').capitalize()} cannot exceed maximum total guests")
         if self.standard_guest_count and self.standard_guest_count > self.max_total_guests:
             raise ValueError("Whole-resort standard occupancy cannot exceed maximum total guests")
+        if self.staff_hours_end <= self.staff_hours_start:
+            raise ValueError("Staff hours must end after they start")
         if self.free_child_max_age is not None and self.free_child_max_age > self.child_max_age:
             raise ValueError("Free-child age cannot be above the child maximum age")
         if (self.date_change_horizon_value is None) != (self.date_change_horizon_unit is None):

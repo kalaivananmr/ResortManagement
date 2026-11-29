@@ -206,7 +206,7 @@ def staff_booking(client, h, R, **kw):
 
 def test_db039_link_by_whatsapp_and_email(client, h, R):
     """DB-039: hold expiry = link expiry; one link row; two notifications."""
-    b = staff_booking(client, h, R, send_whatsapp=True, send_email=True)
+    b = staff_booking(client, h, R, send_whatsapp=True, send_email=True, whatsapp_opt_in=True)   # A12.3 opt-in
     links = b["payment_detail"]["links"]
     assert len(links) == 1 and links[0]["whatsapp"] and links[0]["email"]
     assert links[0]["expires_at"] == b["allocation"]["hold_expires_at"]
@@ -218,7 +218,7 @@ def test_db039_link_by_whatsapp_and_email(client, h, R):
     assert rows == ["EMAIL", "WHATSAPP"]
     drain_outbox()
     sent = scalar("SELECT count(*) FROM resort_app.notifications WHERE event_code = 'PAYMENT_LINK' AND status = 'SENT' "
-                  "AND provider_message_id LIKE 'dummy-%' AND booking_id = (SELECT id FROM resort_app.bookings "
+                  "AND provider_message_id IS NOT NULL AND booking_id = (SELECT id FROM resort_app.bookings "
                   "WHERE booking_reference = :r)", r=b["reference"])
     assert sent == 2
     open_links = client.get("/api/staff/payment-links", headers=h["frontdesk1"]).json()
@@ -502,7 +502,9 @@ def test_db024_outbox_sends_exactly_once(client, R):
     drain_outbox()             # the 'worker restarted' and sends everything due
     assert run_outbox_once() == 0   # running again sends nothing twice
     rows = sql("SELECT status, attempts FROM resort_app.notifications WHERE booking_id = :b", b=bid).all()
-    assert rows and all(r == ("SENT", 1) for r in rows)
+    sendable = [r for r in rows if r[0] != "SKIPPED_NO_CONSENT"]     # WhatsApp without opt-in is never sent (DB-036)
+    assert sendable and all(r == ("SENT", 1) for r in sendable)
+    assert all(r == ("SKIPPED_NO_CONSENT", 0) for r in rows if r not in sendable)
 
 
 def test_receipt_for_guest(client, R):

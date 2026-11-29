@@ -79,6 +79,15 @@ const SECTIONS: { title: string; fields: F[] }[] = [
     ],
   },
   {
+    title: 'WhatsApp chatbot (D-35)',
+    fields: [
+      { key: 'staff_hours_start', label: 'Staff available from', kind: 'time', required: true, help: 'Decided (D-35): 10 AM' },
+      { key: 'staff_hours_end', label: 'Staff available until', kind: 'time', required: true, help: 'Decided (D-35): 6 PM. Outside these hours the chatbot says when staff are back' },
+      { key: 'chatbot_enabled', label: 'Chatbot answers WhatsApp messages', kind: 'bool', help: 'Off = every message goes straight to staff' },
+      { key: 'chatbot_unanswered_limit', label: 'Hand over after this many messages not understood', kind: 'int', required: true, help: '1 – 5' },
+    ],
+  },
+  {
     title: 'Date change (A5.6, Administrator only)',
     fields: [
       { key: 'max_date_changes', label: 'Maximum date changes', kind: 'int', help: 'Empty = date changes disabled' },

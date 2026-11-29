@@ -155,12 +155,21 @@ def pending_bill_sweep(db: Session) -> int:
 
 def _notify(db: Session, booking: Booking, event: str, body: str, subject: str, key: str) -> None:
     cust = db.get(Customer, booking.customer_id)
+    values = template_values(db, booking, cust)
     for channel, to in (("WHATSAPP", cust.mobile_e164), ("EMAIL", cust.email)):
         if channel == "EMAIL" and not cust.email:
             continue
         messaging.queue(db, resort_id=booking.resort_id, booking_id=booking.id, customer_id=cust.id,
                         event_code=event, channel=channel, to=to, subject=subject, body=body,
-                        dedupe_key=f"booking:{booking.id}:{key}:{channel}")
+                        dedupe_key=f"booking:{booking.id}:{key}:{channel}", values=values)
+
+
+def template_values(db: Session, booking: Booking, cust: Customer) -> dict:
+    """Values a notification template may use besides {details} (B6.12.10)."""
+    resort = db.get(Resort, booking.resort_id)
+    return {"resort": resort.name, "guest_name": (cust.full_name or "Guest").split()[0] if cust.full_name else "Guest",
+            "reference": booking.booking_reference, "check_in": f"{booking.check_in:%d %b %Y}",
+            "check_out": f"{booking.check_out:%d %b %Y}"}
 
 
 # ---------------------------------------------------------------- starting a payment
@@ -254,7 +263,7 @@ def create_link(db: Session, resort: Resort, booking: Booking, *, purpose: str, 
             messaging.queue(db, resort_id=resort.id, booking_id=booking.id, customer_id=cust.id,
                             event_code="PAYMENT_LINK", channel=channel, to=to, body=body,
                             subject=f"Payment link for booking {booking.booking_reference}",
-                            dedupe_key=f"link:{pl.id}:{channel}")
+                            dedupe_key=f"link:{pl.id}:{channel}", values=template_values(db, booking, cust))
     write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payment_links", entity_id=pl.id,
                 action="CREATE", before=None, after={"booking": booking.booking_reference, "amount": amount,
                                                      "expires_at": expires_at, "whatsapp": via_whatsapp,

@@ -14,7 +14,7 @@ export default function NewBooking() {
   const [quote, setQuote] = useState<Quote | null>(null)
   const [guest, setGuest] = useState({ full_name: '', mobile: '', email: '', channel: 'VOICE' })
   const [read, setRead] = useState(false)
-  const [link, setLink] = useState({ payment_option: 'ADVANCE', send_whatsapp: true, send_email: false })
+  const [link, setLink] = useState({ payment_option: 'ADVANCE', send_whatsapp: true, send_email: false, whatsapp_opt_in: false })
   const enquiryId = new URLSearchParams(window.location.search).get('enquiry')
   useEffect(() => {
     if (!enquiryId) return
@@ -63,7 +63,7 @@ export default function NewBooking() {
             <label className="field"><span className="lbl">Mobile</span>
               <input data-testid="g-mobile" value={guest.mobile} onChange={(e) => setGuest({ ...guest, mobile: e.target.value })} /></label>
             <label className="field"><span className="lbl">Email (optional)</span>
-              <input value={guest.email} onChange={(e) => setGuest({ ...guest, email: e.target.value })} /></label>
+              <input data-testid="g-email" value={guest.email} onChange={(e) => setGuest({ ...guest, email: e.target.value })} /></label>
             <label className="field"><span className="lbl">Channel</span>
               <select data-testid="g-channel" value={guest.channel} onChange={(e) => setGuest({ ...guest, channel: e.target.value })}>
                 <option value="VOICE">Phone call</option><option value="WHATSAPP">WhatsApp (number verified by platform)</option>
@@ -75,6 +75,7 @@ export default function NewBooking() {
             <label className="row"><input type="radio" name="opt" data-testid="link-full" checked={link.payment_option === 'FULL'} onChange={() => setLink({ ...link, payment_option: 'FULL' })} /> Full {quote && inr(quote.payment_options.FULL.pay_now)}</label>
             <span className="spacer" />
             <label className="row"><input type="checkbox" data-testid="link-whatsapp" checked={link.send_whatsapp} onChange={(e) => setLink({ ...link, send_whatsapp: e.target.checked })} /> WhatsApp</label>
+            <label className="row"><input type="checkbox" data-testid="wa-opt-in" checked={link.whatsapp_opt_in} onChange={(e) => setLink({ ...link, whatsapp_opt_in: e.target.checked })} /> Guest agreed to WhatsApp updates</label>
             <label className="row"><input type="checkbox" data-testid="link-email" checked={link.send_email} onChange={(e) => setLink({ ...link, send_email: e.target.checked })} /> Email</label>
           </div>
           <label className="row" style={{ margin: '14px 0' }}>

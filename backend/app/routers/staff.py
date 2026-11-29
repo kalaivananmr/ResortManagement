@@ -82,6 +82,7 @@ class StaffHoldIn(StayIn):
     enquiry_id: int | None = None      # A11: booking made from an enquiry
     send_whatsapp: bool = True
     send_email: bool = False
+    whatsapp_opt_in: bool = False     # A12.3: the guest agreed (on the call / in the chat) to WhatsApp updates
 
 
 @router.post("/bookings", status_code=201)
@@ -100,6 +101,9 @@ def create_booking(body: StaffHoldIn, db: Session = Depends(get_db),
     if cfg.payment_link_validity_minutes is None:
         raise HTTPException(409, "Payment links are switched off until the administrator sets the link validity")
     b = holds.create_hold(db, resort, body.to_request(), cust, ctx, body.terms_read_to_guest)
+    if body.whatsapp_opt_in:
+        from app.services import messaging
+        messaging.record_consent(db, cust.id, True, body.channel, user.user_id)
     b.customer_mobile_verified = cust.mobile_verified_at is not None
     if not db.scalar(select(PaymentLink).where(PaymentLink.booking_id == b.id)):
         # B8.12: the dates are held for exactly the link's validity.

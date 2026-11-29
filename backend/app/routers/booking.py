@@ -105,6 +105,7 @@ class HoldIn(StayIn):
     email: str | None = Field(default=None, max_length=254)
     accept_terms: bool = False
     channel: str = Field(default="WEB", pattern="^(WEB|MOBILE)$")
+    whatsapp_opt_in: bool = False      # A12.3: "Send me booking updates on WhatsApp" (not pre-ticked)
 
 
 @router.post("/holds", status_code=201)
@@ -121,6 +122,9 @@ def create_hold(body: HoldIn, request: Request, db: Session = Depends(get_db),
                             mobile_verified=cust.mobile_verified_at is not None, ip=client_ip(request),
                             device_id=device_id, idempotency_key=idempotency_key)
     b = holds.create_hold(db, resort, body.to_request(), cust, ctx, body.accept_terms)
+    if body.whatsapp_opt_in:
+        from app.services import messaging
+        messaging.record_consent(db, cust.id, True, body.channel)
     return holds.booking_view(db, b, staff=False)
 
 

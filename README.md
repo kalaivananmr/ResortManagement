@@ -1,7 +1,7 @@
 # Lakshmi Resort – Booking Management System
 
 Implementation of *Resort Booking Management System Development Specification v2.0*.
-**Current state: Phase 6 (Food) complete.** Reports for Phases 1-6 are in `reports/`. Business decisions: `docs/decisions.md`.
+**Current state: Phase 7 (WhatsApp and notifications) complete.** Reports for Phases 1-7 are in `reports/`. Business decisions: `docs/decisions.md`.
 
 ## Layout
 | Folder | Contents |
@@ -40,3 +40,4 @@ cd ..\e2e && npm install && npx playwright test
 * On this workstation, Windows Application Control blocks Vite's native bundler binary, so the portal is built in Docker.
 * Backend tests run on their own database (`resort_test`, recreated each run) with background jobs off; each test has a 2-minute limit and a lock dump is written to `reports/lock-dump-<test>.txt` if one stalls. PostgreSQL logs lock waits over 1 s.
 * Food (Phase 6): the administrator keeps the menu under Administration > Food menu (up to nine options per meal, arrival/departure-day switches, dated prices). The kitchen meal sheet is in the staff menu next to Reports. Seeded menu and prices are sample data from spec A8.1.
+* WhatsApp (Phase 7): until the resort's Meta account is connected (`WHATSAPP_PROVIDER=meta`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`), the **WhatsApp simulator** at http://localhost:5180/wa-sim plays the guest's phone (signed Meta-format webhooks to `/api/webhooks/whatsapp`). Staff use the WhatsApp inbox; the administrator edits approved answers and message wording under Administration > Chatbot & messages. WhatsApp messages about bookings need the guest's opt-in; otherwise email is used.

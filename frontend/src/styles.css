@@ -146,3 +146,29 @@ table.compact input { padding: 5px 8px; }
 .msg-body { max-width: 380px; font-size: .78rem; color: var(--muted); }
 
 a.btn-link { display: inline-block; background: var(--brand); color: #fff; padding: 7px 14px; border-radius: 8px; text-decoration: none; font-weight: 600; }
+
+/* Phase 7: WhatsApp inbox and simulator */
+.wa-layout { display: grid; grid-template-columns: 320px 1fr; gap: 14px; align-items: start; }
+.wa-list { padding: 6px; max-height: 75vh; overflow: auto; }
+.wa-item { display: block; width: 100%; text-align: left; background: #fff; color: inherit; border: 1px solid transparent; border-bottom: 1px solid #eee; border-radius: 6px; padding: 8px 10px; }
+.wa-item.on { border-color: var(--brand); background: var(--brand-soft); }
+.wa-item small { color: #6b7472; }
+.wa-last { font-size: .82rem; color: #555; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge.warn { background: var(--warn-soft); color: #8a5a00; }
+.chat { display: flex; flex-direction: column; gap: 8px; background: #efeae2; padding: 12px; border-radius: 8px; max-height: 55vh; overflow: auto; }
+.bubble { max-width: 78%; padding: 7px 10px; border-radius: 10px; background: #fff; box-shadow: 0 1px 1px rgba(0,0,0,.08); }
+.bubble.in, .bubble.theirs { align-self: flex-start; }
+.bubble.out, .bubble.mine { align-self: flex-end; background: #d9fdd3; }
+.bubble .who { font-size: .72rem; font-weight: 700; color: #1d5c55; margin-bottom: 2px; }
+.bubble .txt { white-space: pre-wrap; word-break: break-word; font-size: .9rem; }
+.bubble .meta { font-size: .68rem; color: #7a807f; text-align: right; margin-top: 2px; }
+.btn-link { padding: 6px 12px; border: 1px solid var(--brand); border-radius: 6px; color: var(--brand); text-decoration: none; }
+.sim-wrap { min-height: 100vh; background: #d1d7db; display: flex; flex-direction: column; align-items: center; padding: 20px; gap: 12px; }
+.phone { width: 400px; background: #fff; border-radius: 22px; overflow: hidden; box-shadow: 0 8px 30px rgba(0,0,0,.25); display: flex; flex-direction: column; height: 720px; }
+.phone-head { background: #075e54; color: #fff; padding: 14px 16px; display: flex; flex-direction: column; }
+.phone-head small { color: #cde7e3; }
+.phone-id { padding: 6px; gap: 6px; background: #f0f2f5; }
+.phone-id input { flex: 1; min-width: 0; }
+.phone-chat { flex: 1; overflow: auto; background: #efeae2; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.phone-input { padding: 8px; gap: 6px; background: #f0f2f5; }
+.phone-input input { flex: 1; }

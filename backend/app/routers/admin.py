@@ -198,7 +198,8 @@ def sms_outbox(limit: int = Query(50, le=200), channel: str = "SMS", db: Session
     from app.config import settings
     resort = get_resort(db)
     rows = db.execute(sa_text(
-        "SELECT id, event_code, channel, status, provider_message_id, payload, sent_at FROM resort_app.notifications "
+        "SELECT id, event_code, channel, status, provider_message_id, payload, sent_at, last_error, created_at "
+        "FROM resort_app.notifications "
         "WHERE resort_id = :r AND (:c = 'ALL' OR channel = :c) ORDER BY id DESC LIMIT :l"),
         {"r": resort.id, "l": limit, "c": channel.upper()})
     return {"provider": settings.sms_provider, "whatsapp_provider": settings.whatsapp_provider,

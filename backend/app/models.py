@@ -95,6 +95,10 @@ class ResortConfiguration(Base):
     id_copy_retention_days: Mapped[int | None]
     late_arrival_alert_hours: Mapped[int]
     food_late_change_allowed: Mapped[bool]
+    staff_hours_start: Mapped[time]
+    staff_hours_end: Mapped[time]
+    chatbot_enabled: Mapped[bool]
+    chatbot_unanswered_limit: Mapped[int]
 
 
 class User(Base):

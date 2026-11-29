@@ -27,6 +27,16 @@ export default function PublicBooking() {
   return <BookingFlow />
 }
 
+/** The chatbot's booking link carries the stay: ?check_in&check_out&adults&ages=8,4&rooms=R2,R3|whole. */
+function stayFromLink(s: Stay): Stay {
+  const q = new URLSearchParams(window.location.search)
+  if (!q.get('check_in')) return s
+  const rooms = q.get('rooms') ?? ''
+  return { ...s, check_in: q.get('check_in')!, check_out: q.get('check_out') ?? s.check_out, adults: Number(q.get('adults') ?? s.adults),
+    child_ages: (q.get('ages') ?? '').split(',').filter(Boolean).map(Number), whole_resort: rooms === 'whole',
+    room_ids: [] }
+}
+
 function PublicShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="public">
@@ -41,7 +51,8 @@ function PublicShell({ children }: { children: React.ReactNode }) {
 
 function BookingFlow() {
   const rooms = useRooms()
-  const [stay, setStay] = useState<Stay>(defaultStay())
+  const [stay, setStay] = useState<Stay>(() => stayFromLink(defaultStay()))
+  const [waOptIn, setWaOptIn] = useState(false)
   const [quote, setQuote] = useState<Quote | null>(null)
   const [food, setFood] = useState<FoodSel[]>([])
   const [err, setErr] = useState('')
@@ -54,6 +65,10 @@ function BookingFlow() {
   const [accept, setAccept] = useState(false)
   const [held, setHeld] = useState<Held | null>(null)
   const errRef = useScrollIntoView<HTMLDivElement>(err)
+  useEffect(() => {   // room codes from the chatbot's link become room ids once the rooms are loaded
+    const codes = (new URLSearchParams(window.location.search).get('rooms') ?? '').split(',')
+    if (rooms.length && codes[0] && codes[0] !== 'whole') setStay((s) => ({ ...s, room_ids: rooms.filter((r) => codes.includes(r.code)).map((r) => r.id) }))
+  }, [rooms])
 
   useEffect(() => {
     get<Docs>('/api/booking-documents').then(setDocs).catch(() => null)
@@ -82,7 +97,7 @@ function BookingFlow() {
       const r = await api<Held>('/api/holds', {
         method: 'POST',
         headers: { 'X-Guest-Token': token!, 'Idempotency-Key': crypto.randomUUID() },
-        body: JSON.stringify({ ...stay, food, full_name: name, accept_terms: accept }),
+        body: JSON.stringify({ ...stay, food, whatsapp_opt_in: waOptIn, full_name: name, accept_terms: accept }),
       })
       setHeld(r)
     })
@@ -174,6 +189,10 @@ function BookingFlow() {
                 <label className="row" style={{ margin: '12px 0' }}>
                   <input type="checkbox" data-testid="accept-terms" checked={accept} onChange={(e) => setAccept(e.target.checked)} />
                   I accept the terms and house rules, and I have read the privacy notice.
+                </label>
+                <label className="row" style={{ margin: '0 0 12px' }}>
+                  <input type="checkbox" data-testid="wa-opt-in" checked={waOptIn} onChange={(e) => setWaOptIn(e.target.checked)} />
+                  Send me booking updates on WhatsApp (optional; reply STOP to end them).
                 </label>
                 <button data-testid="hold-dates" disabled={!accept || name.trim().length < 2} onClick={createHold}>
                   Hold these dates

@@ -82,6 +82,8 @@ CONFIG_V1 = dict(
     security_deposit_amount=Decimal("2000"),                                           # D-23
     id_copy_retention_days=30, late_arrival_alert_hours=2,                             # D-20, D-21
     food_late_change_allowed=True,                                                     # item 7 (admin-set)
+    staff_hours_start=time(10, 0), staff_hours_end=time(18, 0),                        # D-35 (decided)
+    chatbot_enabled=True, chatbot_unanswered_limit=2,                                  # TEST DATA
     # standard_guest_count NULL = sum of the rooms' standard counts.
 )
 
@@ -166,9 +168,10 @@ def _main(reset: bool) -> None:
         seed_phase2(c, rid)
         seed_phase3(c, rid)
         seed_phase6(c, rid)
+        seed_phase7(c, rid)
         c.execute(text("INSERT INTO audit_logs (resort_id, entity_name, entity_id, action, after_data) "
                        "VALUES (:r, 'system', 'seed', 'SEED', CAST(:a AS jsonb))"),
-                  {"r": rid, "a": '{"note": "Phase 1-6 seed data loaded", "reset": %s}' % str(reset).lower()})
+                  {"r": rid, "a": '{"note": "Phase 1-7 seed data loaded", "reset": %s}' % str(reset).lower()})
     print(f"Seed complete for resort {settings.resort_code} (reset={reset})")
 
 
@@ -220,6 +223,71 @@ def seed_phase6(c, rid: int) -> None:
         c.execute(text("INSERT INTO tax_rules (resort_id, tax_name, tax_rate, calculation_mode, applies_to, valid_from, "
                        "sac_code) VALUES (:r, :n, :t, 'EXCLUSIVE', 'FOOD', :f, '996331')"),
                   {"r": rid, "n": name, "t": Decimal(rate), "f": PRICE_FROM})
+
+
+# ---- Phase 7 TEST DATA: message templates (B6.12.10) and approved chatbot answers (A12.3; sample wording) ----
+EVENTS = {  # event code: description
+    "BOOKING_CONFIRMED": "Booking confirmed", "PAYMENT_RECEIVED": "Payment receipt", "PAYMENT_LINK": "Payment link",
+    "BOOKING_CANCELLED": "Booking cancelled and refund amount", "DATE_CHANGED": "Booking dates changed",
+    "REFUND_PROCESSED": "Refund processed", "LATE_PAYMENT_REFUND": "Late payment refunded automatically",
+    "NO_SHOW": "Marked as a no-show", "BALANCE_REMINDER": "Balance due reminder", "BALANCE_OVERDUE": "Balance overdue",
+    "FOOD_REMINDER": "Food selection reminder before the deadline", "PRE_ARRIVAL": "Pre-arrival information",
+}
+BOT_DESCRIPTIONS = {
+    "BOT_WELCOME": "Chatbot: greeting and what it can do", "BOT_HELP": "Chatbot: message not understood",
+    "BOT_ASK_DETAILS": "Chatbot: asks for missing dates or guests", "BOT_ASK_CHILD_AGES": "Chatbot: asks for children's ages",
+    "BOT_HANDOVER_IN_HOURS": "Chatbot: handover during staff hours",
+    "BOT_HANDOVER_OUT_OF_HOURS": "Chatbot: handover outside staff hours (D-35)",
+    "BOT_NO_CANCEL": "Chatbot: cannot cancel (D-30)", "BOT_EXCEPTION": "Chatbot: no discounts, refunds or exceptions",
+    "BOT_OPT_IN_CONFIRMED": "Chatbot: WhatsApp opt-in recorded", "BOT_OPT_OUT_CONFIRMED": "Chatbot: WhatsApp opt-out recorded",
+    "BOT_NON_TEXT": "Chatbot: photo, voice or other non-text message",
+}
+ARTICLES = [  # topic, keywords, approved answer (no prices: prices come only from the pricing engine)
+    ("Check-in and check-out times", "check-in, check in, checkin, check-out, check out, checkout, arrival time, timing",
+     "Check-in is from 12:00 noon and check-out is by 11:00 AM. Early check-in and late check-out depend on availability "
+     "and may carry a charge; our team will confirm. Please bring a government photo ID for every adult."),
+    ("Directions", "directions, direction, location, address, how to reach, map, where are you, located",
+     "Lakshmi Resort, No. 1 Test Road, Test Village, Tamil Nadu 600001 (test address). Map: "
+     "https://maps.google.com/?q=Lakshmi+Resort . The nearest railway station is Test Junction, 12 km away; taxis are available."),
+    ("Facilities", "facilities, facility, pool, swimming, wifi, wi-fi, parking, amenities, garden",
+     "The resort has three rooms, a swimming pool (open 7:00 AM to 8:00 PM; children under 12 must be supervised), "
+     "free Wi-Fi, parking and a garden. You can book one room, several rooms or the whole resort."),
+    ("Food", "food, meal, meals, breakfast, lunch, dinner, menu, restaurant, vegetarian, kitchen",
+     "We serve breakfast, lunch and dinner from our own kitchen, with South Indian, North Indian and other options. "
+     "You choose the meals for each day when you book on our website; meal choices close 24 hours before check-in. "
+     "Meal prices are shown with your booking."),
+    ("Cancellation policy", "cancellation policy, cancel policy, refund policy, refunds, cancellation",
+     "The refund depends on how early you cancel: 7 days or more before check-in, 100 percent of the refundable amount; "
+     "3 to 7 days, 75 percent; 1 to 3 days, 50 percent; less than 24 hours, 25 percent. The advance is non-refundable "
+     "and food is refunded in full. Bookings cannot be cancelled after check-in. Reply STAFF if you want to cancel."),
+    ("Payment", "payment, pay, upi, card, advance, balance, net banking",
+     "You pay online by card, UPI or net banking. A non-refundable advance confirms the booking; the balance is due one "
+     "day before check-in, or you can pay it at the resort by UPI or cash."),
+    ("Pets", "pet, pets, dog, dogs, cat", "Pets are not permitted at the resort."),
+    ("Alcohol and smoking", "alcohol, drinks, liquor, beer, smoking, smoke, cigarette",
+     "Outside alcohol is allowed in private rooms only. Smoking is not allowed indoors; a cleaning fee applies."),
+    ("Visitors and house rules", "visitor, visitors, quiet hours, house rules, rules, music, party",
+     "Visitors are welcome from 9:00 AM to 8:00 PM. Quiet hours are 10:00 PM to 7:00 AM. The full house rules are "
+     "shown when you book."),
+]
+
+
+def seed_phase7(c, rid: int) -> None:
+    if c.execute(text("SELECT 1 FROM notification_templates WHERE resort_id = :r"), {"r": rid}).first():
+        return
+    from app.services.chatbot import BOT_TEXTS
+    ins = text("INSERT INTO notification_templates (resort_id, event_code, channel, provider_template_name, body, "
+               "description) VALUES (:r, :e, :ch, :p, :b, :d)")
+    for ev, desc in EVENTS.items():
+        c.execute(ins, {"r": rid, "e": ev, "ch": "WHATSAPP", "p": f"{ev.lower()}_v1", "d": desc,
+                        "b": "Hello {guest_name},\n{details}"})
+        c.execute(ins, {"r": rid, "e": ev, "ch": "EMAIL", "p": None, "d": desc,
+                        "b": "Dear {guest_name},\n\n{details}\n\nWith regards,\n{resort}"})
+    for code, body in BOT_TEXTS.items():
+        c.execute(ins, {"r": rid, "e": code, "ch": "WHATSAPP", "p": None, "b": body, "d": BOT_DESCRIPTIONS[code]})
+    for n, (topic, kw, answer) in enumerate(ARTICLES, start=1):
+        c.execute(text("INSERT INTO chatbot_knowledge_articles (resort_id, topic, keywords, approved_answer, sort_order) "
+                       "VALUES (:r, :t, :k, :a, :n)"), {"r": rid, "t": topic, "k": kw, "a": answer, "n": n * 10})
 
 
 def seed_phase2(c, rid: int) -> None:
