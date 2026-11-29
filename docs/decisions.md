@@ -32,12 +32,12 @@ The business answer is given as written; "Interpretation" is how it will be buil
 | No. | Phase | Business answer | Interpretation / to clarify |
 |---|---|---|---|
 | 3 | 3 | Configurable: balance paid before check-in or at check-out. If not paid, mark it as a pending bill | Setting `balance_due_at` = BEFORE_CHECK_IN or AT_CHECK_OUT. An unpaid balance after the deadline gives payment state "pending bill" (instead of OVERDUE) |
-| 12 | 3 | Lock the dates for ½ hour or until payment, whichever is earlier. A payment that arrives after the lock, when the dates are taken: **refund automatically** | Online-payment hold of 30 minutes (configurable), ended at once by payment. Late payment with dates taken: automatic full refund through Razorpay, recorded and notified (the D-29 admin approval does not apply to this system refund; confirm if it should) |
+| 12 | 3 | Lock the dates for ½ hour or until payment, whichever is earlier. A payment that arrives after the lock, when the dates are taken: **refund automatically** | Online-payment hold of 30 minutes (configurable), ended at once by payment. Late payment with dates taken: automatic full refund through Razorpay, recorded and notified (confirmed 29 Nov 2026: this system refund skips the D-29 admin approval) |
 | D-26 | 3 | Balance can be paid offline as UPI or cash; configurable: both, or only one | Setting for the allowed offline methods: UPI, CASH, or both |
 | D-27 | 3 | Invoice **at check-out only**; duplicate/reprint possible; GSTIN and legal name configurable by the admin | Tax invoice created at check-out with a sequential number; reprints are marked DUPLICATE; GSTIN, legal name and address are admin settings |
 | D-40 | 3 | Razorpay | Razorpay behind the gateway interface. Fees are not stated (only needed for reconciliation reports) |
 | 4 | 4 | No cancellation after check-in. Cancellation tiers configurable by the admin: **Full, 75%, 50%, 25%** | Up to 9 admin-set tiers (hours/days before check-in → refund %), seeded as 100 / 75 / 50 / 25%. Cancellation refused after check-in. The ₹1,000 advance stays non-refundable (A7.3) |
-| 5 | 4 | Only the food is refunded; tiers above | Read together with item 4: the tier percentage applies to the booking amount; taxes, add-ons and gateway fees are not refunded. **Confirm:** is food refunded in full, or by the same tier percentage? |
+| 5 | 4 | Only the food is refunded; tiers above | Read together with item 4: the tier percentage applies to the booking amount; taxes, add-ons and gateway fees are not refunded. Food is refunded **in full** (confirmed 29 Nov 2026); the tier percentage applies to the room/booking amount |
 | D-17g | 4 | Booking date | The date-change horizon is counted from the original booking date |
 | D-17l | 4 | No: show a warning that no price exists, and let the admin add the price | A new night with no rate in the original price list blocks the change with a warning until the admin adds a rate |
 | D-18 | 4 | Resort cancels: a fully paid booking is refunded according to configuration; advance only, no refund | As stated; refund percentage for fully paid bookings is a setting |
@@ -65,4 +65,4 @@ The business answer is given as written; "Interpretation" is how it will be buil
 
 ## Build status
 
-- Phase 3 (payments) built 29 Nov 2026 with items 12, 3, D-26, D-27, D-40 and D-29 as above. The automatic late-payment refund (item 12) is not held for Administrator approval. **Confirm** this exception to D-29.
+- Phase 3 (payments) built 29 Nov 2026 with items 12, 3, D-26, D-27, D-40 and D-29 as above. The automatic late-payment refund (item 12) is not held for Administrator approval. **Confirmed** 29 Nov 2026.
