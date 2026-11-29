@@ -21,12 +21,24 @@ router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(re
 class ResortUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     timezone: str = Field(min_length=1, max_length=64)
+    # D-27 (decided): GST details on the tax invoice are administrator settings.
+    legal_name: str | None = Field(default=None, max_length=200)
+    gstin: str | None = Field(default=None, pattern=r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+    billing_address: str | None = Field(default=None, max_length=500)
+    state_name: str | None = Field(default=None, max_length=60)
+    invoice_prefix: str = Field(default="LR", pattern=r"^[A-Z0-9]{1,4}$")
+
+
+RESORT_FIELDS = ["name", "timezone", "legal_name", "gstin", "billing_address", "state_name", "invoice_prefix"]
+
+
+def _resort_out(r) -> dict:
+    return {"id": r.id, "code": r.code, **{f: getattr(r, f) for f in RESORT_FIELDS}}
 
 
 @router.get("/resort")
 def get_resort_master(db: Session = Depends(get_db)):
-    r = get_resort(db)
-    return {"id": r.id, "name": r.name, "code": r.code, "timezone": r.timezone}
+    return _resort_out(get_resort(db))
 
 
 @router.put("/resort")
@@ -38,11 +50,15 @@ def update_resort(body: ResortUpdate, db: Session = Depends(get_db),
     except (ZoneInfoNotFoundError, ValueError):
         raise HTTPException(422, "Timezone must be an IANA identifier such as Asia/Kolkata")
     r = get_resort(db)
-    before = {"name": r.name, "timezone": r.timezone}
-    r.name, r.timezone = body.name, body.timezone
-    write_audit(db, resort_id=r.id, actor_user_id=user.user_id, entity_name="resorts", entity_id=r.id,
-                action="UPDATE", before=before, after=body.model_dump())
-    return {"id": r.id, "name": r.name, "code": r.code, "timezone": r.timezone}
+    before = {f: getattr(r, f) for f in RESORT_FIELDS}
+    for f in RESORT_FIELDS:
+        setattr(r, f, getattr(body, f))
+    from app.services.audit import changed_only
+    b, a = changed_only(before, {f: getattr(r, f) for f in RESORT_FIELDS})
+    if a:
+        write_audit(db, resort_id=r.id, actor_user_id=user.user_id, entity_name="resorts", entity_id=r.id,
+                    action="UPDATE", before=b, after=a)
+    return _resort_out(r)
 
 
 @router.get("/configuration")
@@ -175,12 +191,47 @@ def audit_logs(entity_name: str | None = None, limit: int = Query(100, le=500), 
 # ---------- SMS outbox (dummy sender until an SMS provider is configured) ----------
 
 @router.get("/sms-outbox")
-def sms_outbox(limit: int = Query(50, le=200), db: Session = Depends(get_db)):
-    """Messages 'sent' by SMS. With the dummy provider nothing reaches a phone; codes are never stored."""
+def sms_outbox(limit: int = Query(50, le=200), channel: str = "SMS", db: Session = Depends(get_db)):
+    """Messages sent by SMS (or WHATSAPP / EMAIL / ALL). With dummy providers nothing leaves the server;
+    OTP codes are never stored."""
     from sqlalchemy import text as sa_text
     from app.config import settings
     resort = get_resort(db)
     rows = db.execute(sa_text(
-        "SELECT id, event_code, status, provider_message_id, payload, sent_at FROM resort_app.notifications "
-        "WHERE resort_id = :r AND channel = 'SMS' ORDER BY id DESC LIMIT :l"), {"r": resort.id, "l": limit})
-    return {"provider": settings.sms_provider, "items": [dict(r._mapping) for r in rows]}
+        "SELECT id, event_code, channel, status, provider_message_id, payload, sent_at FROM resort_app.notifications "
+        "WHERE resort_id = :r AND (:c = 'ALL' OR channel = :c) ORDER BY id DESC LIMIT :l"),
+        {"r": resort.id, "l": limit, "c": channel.upper()})
+    return {"provider": settings.sms_provider, "whatsapp_provider": settings.whatsapp_provider,
+            "email_provider": settings.email_provider, "items": [dict(r._mapping) for r in rows]}
+
+
+
+# ---------- Refund approvals (D-29: every refund needs Administrator approval) ----------
+
+@router.get("/refunds")
+def list_refunds(status: str | None = "PENDING", db: Session = Depends(get_db)):
+    from sqlalchemy import text as sa_text
+    rows = db.execute(sa_text(
+        "SELECT r.id, r.amount, r.status, r.refund_type, r.reason, r.created_at, r.initiated_by_user_id, "
+        "u.display_name AS requested_by, b.booking_reference, p.amount AS payment_amount, p.method::text AS method "
+        "FROM resort_app.refunds r JOIN resort_app.payments p ON p.id = r.payment_id "
+        "JOIN resort_app.bookings b ON b.id = p.booking_id LEFT JOIN resort_app.users u ON u.id = r.initiated_by_user_id "
+        "WHERE (CAST(:s AS text) IS NULL OR r.status = :s) ORDER BY r.id DESC LIMIT 200"), {"s": status})
+    return [dict(x._mapping) for x in rows]
+
+
+class RefundDecision(BaseModel):
+    approve: bool
+    note: str | None = Field(default=None, max_length=300)
+
+
+@router.post("/refunds/{refund_id}/decide")
+def decide_refund(refund_id: int, body: RefundDecision, db: Session = Depends(get_db),
+                  user: CurrentUser = Depends(require_permission("refund.approve"))):
+    from app.models_payments import Refund
+    from app.services import payments
+    r = db.get(Refund, refund_id)
+    if r is None:
+        raise HTTPException(404, "Refund not found")
+    r = payments.decide_refund(db, get_resort(db), r, user.user_id, body.approve, body.note)
+    return {"id": r.id, "status": r.status}

@@ -29,16 +29,17 @@ GUEST_PERMS = ["booking.create_first", "booking.view_own", "booking.request_chan
 EMPLOYEE_PERMS = ["occupancy.check", "terms.accept", "booking.create_on_behalf", "booking.view_all",
                   "booking.amend", "booking.cancel_on_behalf", "booking.resort_cancel", "booking.check_in_out",
                   "date_block.manage", "payment_link.manage", "payment.record_offline",
-                  "payment.verify_offline", "refund.process", "refund.approve", "food.override_deadline",
+                  "payment.verify_offline", "refund.process", "food.override_deadline",
                   "enquiry.manage", "reports.view"]
-ADMIN_ONLY = ["booking.change_dates", "config.manage", "terms.manage", "users.manage", "audit.view"]
+ADMIN_ONLY = ["booking.change_dates", "config.manage", "terms.manage", "users.manage", "audit.view",
+              "refund.approve"]   # D-29 (decided): every refund needs Administrator approval
 
 ROLE_PERMS = {
     "GUEST": GUEST_PERMS,
     "RESERVATIONS": EMPLOYEE_PERMS,
-    "FRONT_DESK": EMPLOYEE_PERMS,
-    "ACCOUNTS": EMPLOYEE_PERMS,
-    "ADMIN": EMPLOYEE_PERMS + ADMIN_ONLY,
+    "FRONT_DESK": EMPLOYEE_PERMS + ["invoice.issue"],
+    "ACCOUNTS": EMPLOYEE_PERMS + ["invoice.issue", "finance.reconcile"],
+    "ADMIN": EMPLOYEE_PERMS + ADMIN_ONLY + ["invoice.issue", "finance.reconcile"],
 }
 
 CONFIG_V1 = dict(
@@ -46,7 +47,7 @@ CONFIG_V1 = dict(
     check_in_time=time(12, 0), check_out_time=time(11, 0),          # A2 (decided)
     max_total_guests=12, max_adults=10, max_children=6,              # TEST DATA (admin-set)
     advance_amount=Decimal("1000.00"),                               # A3 #4 initial value
-    hold_duration_minutes=10,                                        # A3 #10
+    hold_duration_minutes=30,                                        # Decided 28 Nov 2026 (item 12): 30 min
     food_selection_cutoff_hours=24,                                  # TEST DATA (open item 7)
     child_max_age=12,                                                # A4 (decided)
     min_nights=1, max_nights=14,                                     # TEST DATA (A5.8 admin-set)
@@ -67,8 +68,11 @@ CONFIG_V1 = dict(
     quote_validity_minutes=30, otp_validity_minutes=5, otp_max_attempts=5,
     otp_requests_per_mobile_per_hour=5, otp_requests_per_ip_per_hour=50,
     holds_per_customer_per_day=5, holds_per_ip_per_hour=50,          # TEST DATA (A5.10 admin-set)
-    # Still open and left NULL: balance deadline (item 3), max_date_changes / horizon
-    # (date change off until set). standard_guest_count NULL = sum of the rooms' standard counts.
+    # Phase 3 decisions of 28 Nov 2026:
+    balance_deadline_type="DAYS_BEFORE_CHECKIN", balance_deadline_value=1,   # item 3: TEST DATA choice
+    offline_balance_methods="UPI_CASH",                              # D-26: TEST DATA choice (UPI and cash)
+    # Still NULL: max_date_changes / horizon (date change off until set, Phase 4).
+    # standard_guest_count NULL = sum of the rooms' standard counts.
 )
 
 # ---- Phase 2 TEST DATA: rooms and price list (admin-set; values are examples, not decisions) ----
@@ -116,13 +120,13 @@ obligations. You can ask to see, correct or delete your data by contacting the r
 """
 
 
-def main(reset: bool) -> None:
+def _main(reset: bool) -> None:
     eng = create_engine(settings.migration_database_url)
     with eng.begin() as c:
         c.execute(text("SET search_path TO resort_app, public"))
         if reset:
             c.execute(text("TRUNCATE audit_logs, terms_versions, resort_configuration, user_roles, users, "
-                           "role_permissions, roles, resorts RESTART IDENTITY CASCADE"))
+                           "role_permissions, roles, payment_webhook_events, resorts RESTART IDENTITY CASCADE"))
         rid = c.execute(text("SELECT id FROM resorts WHERE code = :c"), {"c": settings.resort_code}).scalar()
         if rid is None:
             rid = c.execute(text("INSERT INTO resorts (name, code, timezone) VALUES "
@@ -150,10 +154,34 @@ def main(reset: bool) -> None:
                            "ON CONFLICT (resort_id, document_type, version_label) DO NOTHING"),
                       {"r": rid, "d": doc, "t": content, "e": eff})
         seed_phase2(c, rid)
+        seed_phase3(c, rid)
         c.execute(text("INSERT INTO audit_logs (resort_id, entity_name, entity_id, action, after_data) "
                        "VALUES (:r, 'system', 'seed', 'SEED', CAST(:a AS jsonb))"),
-                  {"r": rid, "a": '{"note": "Phase 1-2 seed data loaded", "reset": %s}' % str(reset).lower()})
+                  {"r": rid, "a": '{"note": "Phase 1-3 seed data loaded", "reset": %s}' % str(reset).lower()})
     print(f"Seed complete for resort {settings.resort_code} (reset={reset})")
+
+
+# ---- Phase 3 TEST DATA: GST details (D-27, admin-set) and a cancellation policy (Phase 4 manages it) ----
+GST = dict(legal_name="Lakshmi Resort Test Private Limited", gstin="33ABCDE1234F1Z5",
+           billing_address="No. 1 Test Road, Test Village, Tamil Nadu 600001", state_name="Tamil Nadu",
+           invoice_prefix="LR")
+POLICY_TIERS = [  # tier, min hours, max hours, refund %  (item 4: tiers admin-set; 100/75/50/25)
+    (1, 168, None, 100), (2, 72, 168, 75), (3, 24, 72, 50), (4, 0, 24, 25)]
+
+
+def seed_phase3(c, rid: int) -> None:
+    c.execute(text("UPDATE resorts SET legal_name = :legal_name, gstin = :gstin, billing_address = :billing_address, "
+                   "state_name = :state_name, invoice_prefix = :invoice_prefix WHERE id = :r AND gstin IS NULL"),
+              {**GST, "r": rid})
+    if c.execute(text("SELECT 1 FROM cancellation_policies WHERE resort_id = :r"), {"r": rid}).first():
+        return
+    pid = c.execute(text("INSERT INTO cancellation_policies (resort_id, policy_name, effective_from) VALUES "
+                         "(:r, 'Standard cancellation policy (test data)', DATE '2026-11-01') RETURNING id"),
+                    {"r": rid}).scalar()
+    for n, lo, hi, pct in POLICY_TIERS:
+        c.execute(text("INSERT INTO cancellation_policy_tiers (policy_id, tier_number, min_hours_before_checkin, "
+                       "max_hours_before_checkin, refund_percentage, applies_to) VALUES (:p, :n, :lo, :hi, :pct, 'BOTH')"),
+                  {"p": pid, "n": n, "lo": lo, "hi": hi, "pct": pct})
 
 
 def seed_phase2(c, rid: int) -> None:
@@ -191,6 +219,20 @@ def seed_phase2(c, rid: int) -> None:
                        "(:r, :n, :rate, 'EXCLUSIVE', 'ALL', :f, :lo, :hi, '996311')"),
                   {"r": rid, "n": name, "rate": Decimal(rate), "f": PRICE_FROM, "lo": Decimal(lo),
                    "hi": Decimal(hi) if hi else None})
+
+
+def main(reset: bool) -> None:
+    """A reset truncates tables the running API's background jobs also touch; if PostgreSQL picks the
+    reset as a deadlock victim, try again (the whole reset is one transaction, so nothing is half-done)."""
+    import time
+    from sqlalchemy.exc import OperationalError
+    for attempt in range(5):
+        try:
+            return _main(reset)
+        except OperationalError as exc:
+            if "deadlock detected" not in str(exc) or attempt == 4:
+                raise
+            time.sleep(1 + attempt)
 
 
 if __name__ == "__main__":

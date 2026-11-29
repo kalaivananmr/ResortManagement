@@ -21,7 +21,7 @@ test.describe.serial('Role-based access for employees and guests', () => {
     // Business date is the resort's local date (Asia/Kolkata), not the server's UTC date (A19).
     const istToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
     await expect(page.getByText(`Lakshmi Resort · Asia/Kolkata · ${istToday}`)).toBeVisible()
-    await expect(page.getByTestId('pending-decisions')).toContainText('open item 3')
+    await expect(page.getByTestId('pending-decisions')).toContainText('Date changes disabled') // items 1, 3 and D-28 decided
     await expect(page.getByTestId('pending-decisions')).not.toContainText('open item 1') // decided 28 Nov 2026
     await expect(page.getByTestId('rooms-tonight')).toContainText('Room 1')
     await shot(page, 'E2E-17-frontdesk-dashboard')

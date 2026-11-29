@@ -127,7 +127,7 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
         idempotency_key=ctx.idempotency_key, created_by_user_id=ctx.actor_user_id,
         subtotal_amount=quote["subtotal"], discount_amount=0, tax_amount=quote["tax_total"],
         total_amount=quote["total"], non_refundable_amount=quote["non_refundable_amount"],
-        payment_state="NOT_PAID", amount_paid=0, amount_due=quote["total"], whole_resort=quote["whole_resort"],
+        payment_state="NOT_PAID", amount_paid=0, amount_refunded=0, amount_due=quote["total"], whole_resort=quote["whole_resort"],
         rounding_adjustment=quote["rounding_adjustment"], price_list_as_of=quote["price_list_as_of"],
         customer_mobile_verified=customer.mobile_verified_at is not None)
     db.add(booking)
@@ -222,6 +222,7 @@ def list_bookings(db: Session, resort: Resort, status: str | None, limit: int = 
                b.check_in, b.check_out, b.guest_count, b.total_amount, b.whole_resort, b.created_at,
                c.full_name AS customer, c.mobile_e164 AS mobile, b.customer_mobile_verified AS mobile_verified,
                a.status::text AS allocation_status, a.hold_expires_at, u.display_name AS created_by,
+               b.payment_state::text AS payment_state,
                (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order, r.id)
                   FROM resort_app.allocation_rooms ar JOIN resort_app.rooms r ON r.id = ar.room_id
                  WHERE ar.allocation_id = a.id) AS rooms

@@ -30,7 +30,7 @@ def test_db001_one_night_hold_creates_pending_booking(client, h, R):
     b = r.json()
     assert b["status"] == "PENDING_PAYMENT" and b["allocation"]["status"] == "HELD"
     assert b["nights"] == 1 and [x["code"] for x in b["rooms"]] == ["R1"]
-    assert 590 <= b["allocation"]["seconds_left"] <= 600          # A5.3: 10-minute hold
+    assert 1790 <= b["allocation"]["seconds_left"] <= 1800        # item 12 (decided): 30-minute hold
     assert D(str(b["price"]["total"])) == D("4200")                # 4,000 + 5% GST
     assert b["payment"]["state"] == "NOT_PAID"
     staff = client.get(f"/api/staff/bookings/{b['reference']}", headers=h["reservations1"]).json()

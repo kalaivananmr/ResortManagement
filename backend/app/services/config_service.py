@@ -35,6 +35,8 @@ EDITABLE_FIELDS = [
     "children_count_in_standard", "free_child_max_age", "quote_validity_minutes",
     "otp_validity_minutes", "otp_max_attempts", "otp_requests_per_mobile_per_hour",
     "otp_requests_per_ip_per_hour", "holds_per_customer_per_day", "holds_per_ip_per_hour",
+    # Phase 3 (decisions D-26)
+    "offline_balance_methods",
 ]
 
 
@@ -61,7 +63,8 @@ class ConfigValues(BaseModel):
     same_day_booking_cutoff: time | None = None
     max_active_holds_per_customer: int = Field(ge=1)
     payment_link_validity_minutes: int | None = Field(default=None, ge=15, le=1440)
-    balance_deadline_type: Literal["IMMEDIATE", "HOURS_BEFORE_CHECKIN", "DAYS_BEFORE_CHECKIN", "CUSTOM"] | None = None
+    balance_deadline_type: Literal["IMMEDIATE", "HOURS_BEFORE_CHECKIN", "DAYS_BEFORE_CHECKIN", "AT_CHECK_OUT",
+                                   "CUSTOM"] | None = None
     balance_deadline_value: int | None = Field(default=None, ge=0)
     rounding_rule: Literal["NONE", "NEAREST_1", "NEAREST_10"] | None = None
     date_change_cutoff_hours: int | None = Field(default=None, ge=0)
@@ -91,6 +94,7 @@ class ConfigValues(BaseModel):
     otp_requests_per_ip_per_hour: int = Field(default=20, gt=0)
     holds_per_customer_per_day: int | None = Field(default=None, gt=0)
     holds_per_ip_per_hour: int | None = Field(default=None, gt=0)
+    offline_balance_methods: Literal["UPI", "CASH", "UPI_CASH"] | None = None
 
     @model_validator(mode="after")
     def _cross_field(self):

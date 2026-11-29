@@ -5,6 +5,7 @@ import { marked } from 'marked'
 import { ApiError, api, get, send } from '../api'
 import { Countdown, QuoteView, StayForm, defaultStay, fmtDate, useRooms, type Quote, type Stay } from '../booking'
 import { inr, useScrollIntoView } from '../ui'
+import { BookingStatusView, PayPanel } from './GuestPayment'
 
 type Docs = Record<'TERMS' | 'HOUSE_RULES' | 'PRIVACY_NOTICE', { version: string; rendered: string | null }>
 type Held = {
@@ -20,6 +21,24 @@ type Held = {
 }
 
 export default function PublicBooking() {
+  const returnRef = new URLSearchParams(window.location.search).get('ref')
+  if (returnRef) return <PublicShell><BookingStatusView reference={returnRef} /></PublicShell>
+  return <BookingFlow />
+}
+
+function PublicShell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="public">
+      <header className="public-head">
+        <div className="brand-lg">Lakshmi Resort</div>
+        <div className="subtitle" style={{ margin: 0, color: '#d9ebe7' }}>Book a room, or the whole resort</div>
+      </header>
+      <main className="public-main">{children}</main>
+    </div>
+  )
+}
+
+function BookingFlow() {
   const rooms = useRooms()
   const [stay, setStay] = useState<Stay>(defaultStay())
   const [quote, setQuote] = useState<Quote | null>(null)
@@ -87,7 +106,7 @@ export default function PublicBooking() {
               <div className="card"><div className="k">Non-refundable advance</div><div className="v">{inr(held.price.non_refundable)}</div></div>
             </div>
             <p>Accepted: {held.terms_accepted.map((t) => `${t.document.replace('_', ' ').toLowerCase()} ${t.version}`).join(', ')}.</p>
-            <div className="banner info">{held.payment.note}</div>
+            {quote && token && <PayPanel reference={held.reference} token={token} total={Number(held.price.total)} advance={Number(quote.payment_options.ADVANCE.pay_now)} />}
           </div>
         ) : (
           <>
@@ -149,7 +168,7 @@ export default function PublicBooking() {
                   I accept the terms and house rules, and I have read the privacy notice.
                 </label>
                 <button data-testid="hold-dates" disabled={!accept || name.trim().length < 2} onClick={createHold}>
-                  Hold these dates for 10 minutes
+                  Hold these dates
                 </button>
               </section>
             )}

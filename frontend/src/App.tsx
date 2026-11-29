@@ -17,6 +17,7 @@ import { BookingDetail, BookingList } from './pages/Bookings'
 import DateBlocks from './pages/DateBlocks'
 import Pricing from './pages/Pricing'
 import SmsOutbox from './pages/SmsOutbox'
+import { DocumentPrint, OfflineQueue, PaymentLinks, ReceiptView, Reconciliation, RefundApprovals } from './pages/StaffPayments'
 
 function Callback() {
   const done = useRef(false)
@@ -91,7 +92,7 @@ export default function App() {
       <div className="shell">
         <nav className="sidebar">
           <div className="brand">
-            Lakshmi Resort<small>Booking Management · Phase 2</small>
+            Lakshmi Resort<small>Booking Management · Phase 3</small>
           </div>
           <NavLink to="/" end>Dashboard</NavLink>
           <NavLink to="/house-rules">House rules</NavLink>
@@ -103,6 +104,10 @@ export default function App() {
               {can(me, 'booking.create_on_behalf') && <NavLink to="/new-booking">New phone booking</NavLink>}
               <NavLink to="/bookings">Bookings &amp; holds</NavLink>
               {can(me, 'date_block.manage') && <NavLink to="/date-blocks">Date blocks</NavLink>}
+              <div className="nav-group">Payments</div>
+              {can(me, 'payment_link.manage') && <NavLink to="/payment-links">Payment links</NavLink>}
+              {can(me, 'payment.verify_offline') && <NavLink to="/offline-payments">Offline payments</NavLink>}
+              {can(me, 'finance.reconcile') && <NavLink to="/reconciliation">Reconciliation</NavLink>}
             </>
           )}
           {admin && (
@@ -113,7 +118,8 @@ export default function App() {
               <NavLink to="/admin/terms">Terms &amp; house rules</NavLink>
               <NavLink to="/admin/access">Users, roles &amp; permissions</NavLink>
               <NavLink to="/admin/audit">Audit log</NavLink>
-              <NavLink to="/admin/sms-outbox">SMS outbox</NavLink>
+              <NavLink to="/admin/refunds">Refund approvals</NavLink>
+              <NavLink to="/admin/sms-outbox">Message outbox</NavLink>
             </>
           )}
         </nav>
@@ -142,6 +148,12 @@ export default function App() {
             <Route path="/admin/access" element={<Access />} />
             <Route path="/admin/audit" element={<Audit />} />
             <Route path="/admin/sms-outbox" element={<SmsOutbox />} />
+            <Route path="/admin/refunds" element={<RefundApprovals />} />
+            <Route path="/payment-links" element={<PaymentLinks />} />
+            <Route path="/offline-payments" element={<OfflineQueue />} />
+            <Route path="/reconciliation" element={<Reconciliation />} />
+            <Route path="/documents/:id/print" element={<DocumentPrint />} />
+            <Route path="/bookings/:reference/receipts/:paymentId" element={<ReceiptView />} />
           </Routes>
         </div>
       </div>

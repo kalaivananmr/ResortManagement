@@ -13,6 +13,9 @@ def _set_search_path(dbapi_conn, _record):  # noqa: ANN001
     with dbapi_conn.cursor() as cur:
         cur.execute("SET search_path TO resort_app, public")
         cur.execute("SET TIME ZONE 'UTC'")
+        # Fail fast instead of hanging: a lock wait or an abandoned transaction becomes an error.
+        cur.execute("SET lock_timeout = '30s'")
+        cur.execute("SET idle_in_transaction_session_timeout = '5min'")
     dbapi_conn.commit()
 
 

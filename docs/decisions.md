@@ -62,3 +62,7 @@ The business answer is given as written; "Interpretation" is how it will be buil
 | D-37 | 8 | 30 minutes (**confirmed**: maximum data loss and recovery time) | RPO 30 min and RTO 30 min: database backups/WAL archiving at least every 30 minutes and a tested restore. Response-time and availability targets still not stated |
 | D-38 | 8 | Guests **can book up to 120 days in advance** | Applied now: max_advance_booking_days = 120 (admin setting, tested). Note: D-38 originally asked how long personal data is kept; that retention period is **still open** |
 | D-39 | 8 | Walk-in is a separate channel | Walk-in bookings are a separate channel |
+
+## Build status
+
+- Phase 3 (payments) built 29 Nov 2026 with items 12, 3, D-26, D-27, D-40 and D-29 as above. The automatic late-payment refund (item 12) is not held for Administrator approval. **Confirm** this exception to D-29.

@@ -40,8 +40,9 @@ const SECTIONS: { title: string; fields: F[] }[] = [
     fields: [
       { key: 'advance_amount', label: 'Advance amount (₹, non-refundable)', kind: 'money', required: true },
       { key: 'payment_link_validity_minutes', label: 'Payment link validity (minutes)', kind: 'int', help: 'Allowed 15 – 1440 (1 day)' },
-      { key: 'balance_deadline_type', label: 'Balance deadline type', kind: 'select', options: ['IMMEDIATE', 'HOURS_BEFORE_CHECKIN', 'DAYS_BEFORE_CHECKIN', 'CUSTOM'], decision: 'Open item 3' },
-      { key: 'balance_deadline_value', label: 'Balance deadline value', kind: 'int', decision: 'Open item 3' },
+      { key: 'balance_deadline_type', label: 'Balance due', kind: 'select', options: ['HOURS_BEFORE_CHECKIN', 'DAYS_BEFORE_CHECKIN', 'AT_CHECK_OUT', 'IMMEDIATE'], help: 'Decided (item 3): before check-in or at check-out; unpaid = pending bill' },
+      { key: 'balance_deadline_value', label: 'Hours / days before check-in', kind: 'int' },
+      { key: 'offline_balance_methods', label: 'Balance at the resort (offline)', kind: 'select', options: ['UPI_CASH', 'UPI', 'CASH'], help: 'Decided (D-26). Not set = not accepted' },
       { key: 'rounding_rule', label: 'Money rounding rule', kind: 'select', options: ['NEAREST_10', 'NEAREST_1', 'NONE'], help: 'Decided (D-28): total rounded to the nearest ₹10' },
       { key: 'food_selection_cutoff_hours', label: 'Food selection cut-off (hours before check-in)', kind: 'int', required: true },
     ],
@@ -203,6 +204,7 @@ export default function Configuration() {
         </div>
       </div>
 
+      <BusinessDetails />
       <div className="panel">
         <h2>Effective-dated versions</h2>
         <table data-testid="config-versions">
@@ -232,5 +234,34 @@ export default function Configuration() {
         </div>
       </div>
     </Page>
+  )
+}
+
+type ResortMaster = { name: string; timezone: string; legal_name: string | null; gstin: string | null; billing_address: string | null; state_name: string | null; invoice_prefix: string }
+
+/** D-27 (decided): GST details printed on tax invoices are administrator settings. */
+function BusinessDetails() {
+  const { data, reload } = useApi<ResortMaster>('/api/admin/resort')
+  const [f, setF] = useState<ResortMaster | null>(null)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  useEffect(() => { if (data) setF(data) }, [data])
+  if (!f) return null
+  const field = (k: keyof ResortMaster, label: string, help?: string) => (
+    <label className="field" key={k}><span className="lbl">{label}</span>
+      <input data-testid={`biz-${k}`} value={f[k] ?? ''} onChange={(e) => setF({ ...f, [k]: e.target.value || null })} />{help && <small>{help}</small>}</label>
+  )
+  return (
+    <div className="panel">
+      <h3>Business and GST details (printed on tax invoices)</h3>
+      {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="biz-message">{msg.text}</div>}
+      <div className="grid">
+        {field('legal_name', 'Legal name')}{field('gstin', 'GSTIN', '15 characters, e.g. 33ABCDE1234F1Z5')}{field('billing_address', 'Address')}
+        {field('state_name', 'State')}{field('invoice_prefix', 'Invoice number prefix', 'Up to 4 letters/digits, e.g. LR → LR/26-27/000001')}
+      </div>
+      <button style={{ marginTop: 12 }} data-testid="biz-save" onClick={async () => {
+        try { await send('PUT', '/api/admin/resort', f); setMsg({ ok: true, text: 'Business details saved.' }); reload() }
+        catch (e) { setMsg({ ok: false, text: (e as ApiError).message }) }
+      }}>Save business details</button>
+    </div>
   )
 }

@@ -8,9 +8,13 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_resort, require_employee, require_permission
 from app.db import get_db
-from app.models_booking import Booking
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+from app.models_booking import Booking, InventoryAllocation
+from app.models_payments import Invoice, Payment, PaymentLink
 from app.routers.booking import StayIn
-from app.services import config_service, holds, inventory, terms_service
+from app.services import config_service, holds, inventory, invoices, payments, terms_service
 from app.services.otp import normalise_mobile
 from app.services.pricing import active_rooms
 
@@ -71,6 +75,10 @@ class StaffHoldIn(StayIn):
     email: str | None = Field(default=None, max_length=254)
     channel: str = Field(pattern="^(VOICE|WHATSAPP)$")
     terms_read_to_guest: bool = False
+    # A6.5 / B8.12: phone and WhatsApp bookings are paid by a payment link.
+    payment_option: str = Field(default="ADVANCE", pattern="^(ADVANCE|FULL)$")
+    send_whatsapp: bool = True
+    send_email: bool = False
 
 
 @router.post("/bookings", status_code=201)
@@ -85,9 +93,20 @@ def create_booking(body: StaffHoldIn, db: Session = Depends(get_db),
     cust = holds.find_or_create_customer(db, resort, mobile, body.full_name.strip(), body.email, verified)
     ctx = holds.HoldContext(channel=body.channel, accepted_by="STAFF_VERBAL", actor_user_id=user.user_id,
                             mobile_verified=verified, idempotency_key=idempotency_key)
+    cfg = config_service.effective_config(db, resort.id)
+    if cfg.payment_link_validity_minutes is None:
+        raise HTTPException(409, "Payment links are switched off until the administrator sets the link validity")
     b = holds.create_hold(db, resort, body.to_request(), cust, ctx, body.terms_read_to_guest)
     b.customer_mobile_verified = cust.mobile_verified_at is not None
-    return holds.booking_view(db, b, staff=True)
+    if not db.scalar(select(PaymentLink).where(PaymentLink.booking_id == b.id)):
+        # B8.12: the dates are held for exactly the link's validity.
+        expires = datetime.now(timezone.utc) + timedelta(minutes=cfg.payment_link_validity_minutes)
+        alloc = db.get(InventoryAllocation, b.inventory_allocation_id)
+        alloc.hold_expires_at = expires
+        payments.create_link(db, resort, b, purpose="BOOKING", option=body.payment_option,
+                             via_whatsapp=body.send_whatsapp, via_email=body.send_email, actor=user.user_id,
+                             expires_at=expires)
+    return _staff_view(db, b)
 
 
 @router.get("/bookings")
@@ -99,10 +118,7 @@ def list_bookings(status: str | None = None, db: Session = Depends(get_db),
 @router.get("/bookings/{reference}")
 def get_booking(reference: str, db: Session = Depends(get_db),
                 _: CurrentUser = Depends(require_permission("booking.view_all"))):
-    b = db.scalar(select(Booking).where(Booking.booking_reference == reference))
-    if b is None:
-        raise HTTPException(404, "Booking not found")
-    return holds.booking_view(db, b, staff=True)
+    return _staff_view(db, _booking(db, reference))
 
 
 @router.get("/hold-activity")
@@ -141,3 +157,136 @@ def release_block(block_id: int, db: Session = Depends(get_db),
                   user: CurrentUser = Depends(require_permission("date_block.manage"))):
     a = inventory.release_block(db, get_resort(db), block_id, user.user_id)
     return {"id": a.id, "status": a.status}
+
+
+# ---------------------------------------------------------------- payments (Phase 3)
+
+def _booking(db: Session, reference: str) -> Booking:
+    b = db.scalar(select(Booking).where(Booking.booking_reference == reference))
+    if b is None:
+        raise HTTPException(404, "Booking not found")
+    return b
+
+
+def _staff_view(db: Session, b: Booking) -> dict:
+    return {**holds.booking_view(db, b, staff=True), "payment_detail": payments.payment_view(db, b),
+            "documents": invoices.for_booking(db, b)}
+
+
+class LinkIn(BaseModel):
+    send_whatsapp: bool = True
+    send_email: bool = False
+
+
+@router.post("/bookings/{reference}/payment-link", status_code=201)
+def balance_link(reference: str, body: LinkIn, db: Session = Depends(get_db),
+                 user: CurrentUser = Depends(require_permission("payment_link.manage"))):
+    """A6.5: the same link method collects a balance."""
+    resort = get_resort(db)
+    b = _booking(db, reference)
+    link = payments.create_link(db, resort, b, purpose="BALANCE", option="BALANCE", via_whatsapp=body.send_whatsapp,
+                                via_email=body.send_email, actor=user.user_id)
+    return {"id": link.id, "url": link.short_url, "amount": link.amount, "expires_at": link.expires_at}
+
+
+@router.get("/payment-links")
+def open_links(db: Session = Depends(get_db), _: CurrentUser = Depends(require_permission("payment_link.manage"))):
+    """A6.5: staff see all open payment links and their expiry times."""
+    return payments.open_links(db, get_resort(db))
+
+
+@router.post("/payment-links/{link_id}/cancel")
+def cancel_link(link_id: int, db: Session = Depends(get_db),
+                user: CurrentUser = Depends(require_permission("payment_link.manage"))):
+    link = db.get(PaymentLink, link_id)
+    if link is None:
+        raise HTTPException(404, "Link not found")
+    payments.cancel_link(db, get_resort(db), link, user.user_id)
+    return {"id": link.id, "status": link.status}
+
+
+class OfflineIn(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    method: str = Field(pattern="^(UPI|CASH)$")
+    reference: str | None = Field(default=None, max_length=120)
+
+
+@router.post("/bookings/{reference}/offline-payments", status_code=201)
+def record_offline(reference: str, body: OfflineIn, db: Session = Depends(get_db),
+                   user: CurrentUser = Depends(require_permission("payment.record_offline"))):
+    """D-26 (decided): a balance paid at the resort by UPI or cash. Counts after verification."""
+    p = payments.record_offline(db, get_resort(db), _booking(db, reference), body.amount, body.method,
+                                body.reference, user.user_id)
+    return {"id": p.id, "status": p.status, "amount": p.amount, "method": p.method}
+
+
+@router.get("/offline-payments")
+def pending_offline(db: Session = Depends(get_db),
+                    _: CurrentUser = Depends(require_permission("payment.verify_offline"))):
+    from sqlalchemy import text as sa_text
+    rows = db.execute(sa_text(
+        "SELECT p.id, p.amount, p.method::text AS method, p.offline_reference, p.created_at, b.booking_reference, "
+        "u.display_name AS recorded_by, p.recorded_by_user_id FROM resort_app.payments p "
+        "JOIN resort_app.bookings b ON b.id = p.booking_id LEFT JOIN resort_app.users u ON u.id = p.recorded_by_user_id "
+        "WHERE p.is_offline AND p.status = 'PENDING' ORDER BY p.id"))
+    return [dict(r._mapping) for r in rows]
+
+
+class VerifyIn(BaseModel):
+    approve: bool = True
+    note: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/offline-payments/{payment_id}/verify")
+def verify_offline(payment_id: int, body: VerifyIn, db: Session = Depends(get_db),
+                   user: CurrentUser = Depends(require_permission("payment.verify_offline"))):
+    p = db.get(Payment, payment_id)
+    if p is None:
+        raise HTTPException(404, "Payment not found")
+    p = payments.verify_offline(db, get_resort(db), p, user.user_id, body.approve, body.note)
+    return {"id": p.id, "status": p.status}
+
+
+@router.get("/bookings/{reference}/receipts/{payment_id}")
+def staff_receipt(reference: str, payment_id: int, db: Session = Depends(get_db),
+                  _: CurrentUser = Depends(require_permission("booking.view_all"))):
+    b = _booking(db, reference)
+    p = db.get(Payment, payment_id)
+    if p is None or p.booking_id != b.id:
+        raise HTTPException(404, "Receipt not found")
+    return payments.receipt(db, get_resort(db), p)
+
+
+@router.post("/bookings/{reference}/invoice", status_code=201)
+def issue_invoice(reference: str, db: Session = Depends(get_db),
+                  user: CurrentUser = Depends(require_permission("invoice.issue"))):
+    """D-27 (decided): the tax invoice is issued at check-out."""
+    inv = invoices.issue_invoice(db, get_resort(db), _booking(db, reference), user.user_id)
+    return invoices.document_view(inv)
+
+
+@router.post("/invoices/{invoice_id}/print")
+def print_invoice(invoice_id: int, db: Session = Depends(get_db),
+                  user: CurrentUser = Depends(require_permission("invoice.issue"))):
+    inv = db.get(Invoice, invoice_id)
+    if inv is None:
+        raise HTTPException(404, "Document not found")
+    return invoices.print_document(db, get_resort(db), inv, user.user_id)
+
+
+class RefundIn(BaseModel):
+    payment_id: int
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    reason: str = Field(min_length=3, max_length=500)
+
+
+@router.post("/bookings/{reference}/refunds", status_code=201)
+def request_refund(reference: str, body: RefundIn, db: Session = Depends(get_db),
+                   user: CurrentUser = Depends(require_permission("refund.process"))):
+    """D-29 (decided): every refund waits for Administrator approval."""
+    b = _booking(db, reference)
+    p = db.get(Payment, body.payment_id)
+    if p is None or p.booking_id != b.id:
+        raise HTTPException(404, "Payment not found on this booking")
+    r = payments.request_refund(db, get_resort(db), p, body.amount, body.reason, user.user_id)
+    return {"id": r.id, "status": r.status, "amount": r.amount}

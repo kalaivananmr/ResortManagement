@@ -3,11 +3,12 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { fmtDate } from '../booking'
 import { ErrorPanel, Page, fmtDateTime, inr, useApi } from '../ui'
+import { PaymentPanel, stateBadge, type Doc, type PaymentDetail } from './StaffPayments'
 
 type Row = {
   reference: string; status: string; channel: string; check_in: string; check_out: string; guest_count: number
   total_amount: number; customer: string; mobile: string; mobile_verified: boolean; rooms: string
-  hold_expires_at: string | null; allocation_status: string; created_by: string | null; created_at: string
+  hold_expires_at: string | null; allocation_status: string; created_by: string | null; created_at: string; payment_state: string
 }
 type Activity = { customer: string; mobile: string; expired_holds: number; active_holds: number; holds_total: number; last_hold_at: string }
 
@@ -29,12 +30,12 @@ export function BookingList() {
       {error && <ErrorPanel error={error} />}
       <div className="panel">
         <table data-testid="booking-table">
-          <thead><tr><th>Reference</th><th>Status</th><th>Rooms</th><th>Stay</th><th>Guests</th><th>Total</th><th>Guest</th><th>Channel</th><th>Created by</th></tr></thead>
+          <thead><tr><th>Reference</th><th>Status</th><th>Payment</th><th>Rooms</th><th>Stay</th><th>Guests</th><th>Total</th><th>Guest</th><th>Channel</th><th>Created by</th></tr></thead>
           <tbody>
             {data?.map((b) => (
               <tr key={b.reference}>
                 <td><Link to={`/bookings/${b.reference}`}>{b.reference}</Link></td>
-                <td>{statusBadge(b.status)}</td><td>{b.rooms}</td>
+                <td>{statusBadge(b.status)}</td><td>{stateBadge(b.payment_state)}</td><td>{b.rooms}</td>
                 <td>{fmtDate(b.check_in)} → {fmtDate(b.check_out)}</td><td>{b.guest_count}</td><td>{inr(b.total_amount)}</td>
                 <td>{b.customer}<br /><small>{b.mobile} {b.mobile_verified ? '✓ verified' : 'not verified'}</small></td>
                 <td>{b.channel}</td><td>{b.created_by ?? 'guest (web)'}</td>
@@ -71,11 +72,13 @@ type Detail = {
   terms_accepted: { document: string; version: string; accepted_by: string; via: string; at: string }[]
   customer: { name: string; mobile: string; mobile_verified: boolean }
   history: { old_status: string | null; new_status: string; change_reason: string; changed_at: string; by: string | null }[]
+  payment_detail: PaymentDetail
+  documents: Doc[]
 }
 
 export function BookingDetail() {
   const { reference } = useParams()
-  const { data, error } = useApi<Detail>(`/api/staff/bookings/${reference}`, [reference])
+  const { data, error, reload } = useApi<Detail>(`/api/staff/bookings/${reference}`, [reference])
   if (error) return <ErrorPanel error={error} />
   if (!data) return null
   const p = data.price
@@ -85,7 +88,7 @@ export function BookingDetail() {
         <div className="card"><div className="k">Status</div><div className="v" data-testid="detail-status">{statusBadge(data.status)}</div></div>
         <div className="card"><div className="k">Rooms</div><div className="v">{data.allocation.status}</div></div>
         <div className="card"><div className="k">Total</div><div className="v" data-testid="detail-total">{inr(p.total)}</div></div>
-        <div className="card"><div className="k">Payment</div><div className="v">{data.payment.state.replace('_', ' ')}</div></div>
+        <div className="card"><div className="k">Payment</div><div className="v">{stateBadge(data.payment_detail.state)}</div></div>
         <div className="card"><div className="k">Guest</div><div className="v" style={{ fontSize: '1rem' }}>{data.customer.name}<br /><small>{data.customer.mobile} · {data.customer.mobile_verified ? 'verified' : 'not verified'}</small></div></div>
       </div>
       <div className="panel">
@@ -105,6 +108,7 @@ export function BookingDetail() {
           </tfoot>
         </table>
       </div>
+      <PaymentPanel reference={data.reference} status={data.status} pd={data.payment_detail} docs={data.documents} checkOut={data.check_out} reload={reload} />
       <div className="panel">
         <h2>Terms accepted</h2>
         <ul>{data.terms_accepted.map((t) => <li key={t.document}>{t.document} {t.version} — {t.accepted_by} via {t.via}, {fmtDateTime(t.at)}</li>)}</ul>

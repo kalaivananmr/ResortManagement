@@ -20,6 +20,11 @@ class Resort(Base):
     code: Mapped[str]
     timezone: Mapped[str]
     is_active: Mapped[bool]
+    legal_name: Mapped[str | None]
+    gstin: Mapped[str | None]
+    billing_address: Mapped[str | None]
+    state_name: Mapped[str | None]
+    invoice_prefix: Mapped[str]
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 
@@ -81,6 +86,7 @@ class ResortConfiguration(Base):
     otp_requests_per_ip_per_hour: Mapped[int]
     holds_per_customer_per_day: Mapped[int | None]
     holds_per_ip_per_hour: Mapped[int | None]
+    offline_balance_methods: Mapped[str | None]
 
 
 class User(Base):

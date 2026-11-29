@@ -22,7 +22,7 @@ BookingStatus = _enum("booking_status", "PENDING_PAYMENT", "CONFIRMED", "CHECKED
                       "CANCELLED", "NO_SHOW", "EXPIRED")
 Channel = _enum("enquiry_channel", "VOICE", "WHATSAPP", "WEB", "MOBILE", "WALK_IN")
 PaymentState = _enum("booking_payment_state", "NOT_PAID", "ADVANCE_PAID", "FULLY_PAID", "ADDITIONAL_DUE",
-                     "OVERDUE", "REFUND_DUE", "PARTIALLY_REFUNDED", "REFUNDED", "NEEDS_REVIEW")
+                     "OVERDUE", "REFUND_DUE", "PARTIALLY_REFUNDED", "REFUNDED", "NEEDS_REVIEW", "PENDING_BILL")
 
 
 class Room(Base):
@@ -112,6 +112,12 @@ class Booking(Base):
     rounding_adjustment: Mapped[Decimal]
     price_list_as_of: Mapped[datetime | None]
     customer_mobile_verified: Mapped[bool]
+    cancellation_policy_id: Mapped[int | None]
+    cancellation_policy_snapshot: Mapped[dict | None] = mapped_column(JSONB)
+    cancelled_at: Mapped[datetime | None]
+    amount_refunded: Mapped[Decimal]
+    next_due_at: Mapped[datetime | None]
+    payment_state_updated_at: Mapped[datetime | None]
 
 
 class BookingGuest(Base):

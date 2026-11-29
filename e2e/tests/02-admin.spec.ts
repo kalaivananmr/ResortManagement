@@ -44,7 +44,7 @@ test.describe.serial('Administrator: configuration, terms and audit', () => {
     await expect(page.getByTestId('cfg-check_in_time')).toHaveValue('12:00')
     await expect(page.getByTestId('cfg-check_out_time')).toHaveValue('11:00')
     await expect(page.getByTestId('cfg-advance_amount')).toHaveValue('1000')
-    await expect(page.getByTestId('cfg-hold_duration_minutes')).toHaveValue('10')
+    await expect(page.getByTestId('cfg-hold_duration_minutes')).toHaveValue('30') // item 12 decided: 30 minutes
     await expect(page.getByTestId('cfg-standard_guest_count')).toHaveValue('')
     await expect(page.getByTestId('cfg-rounding_rule')).toHaveValue('NEAREST_10') // D-28 decided 28 Nov 2026
     await shot(page, 'E2E-06-configuration-page', true)

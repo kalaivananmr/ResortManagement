@@ -1,0 +1,713 @@
+"""Payments (A5.4, A6, B8.3, B8.12, B8.13) with the decisions of 28 Nov 2026:
+
+* Item 12: dates are locked for the hold time (30 minutes) or until payment, whichever is
+  earlier. A payment that arrives after the hold expired is confirmed if the rooms are still
+  free; if someone else has taken them, the money is refunded automatically.
+* Item 3: the balance is due a set time before check-in or at check-out; unpaid after the
+  deadline the booking's payment state is PENDING_BILL.
+* D-26: a balance can be paid offline at the resort by UPI and/or cash (setting); it counts only
+  after a second authorised user verifies it.
+* D-29: refunds raised by staff need Administrator approval (a different user).
+
+A booking is confirmed ONLY from a verified gateway result (signed webhook, verified checkout
+signature, or reconciliation against the gateway), never from a browser redirect (A5.4).
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.models import Resort
+from app.models_booking import Booking, BookingStatusHistory, Customer, InventoryAllocation
+from app.models_payments import Payment, PaymentLink, Refund, ScheduleRow
+from app.services import gateway as gw
+from app.services import messaging
+from app.services.audit import write_audit
+from app.services.config_service import effective_config
+from app.services.inventory import ROOM_CONFLICT
+from app.services.pricing import money
+from app.services.terms_service import fmt_inr
+
+COUNTED = ("SUCCESS", "PARTIALLY_REFUNDED", "REFUNDED", "DISPUTED")
+SCHEDULE_ORDER = {"ADVANCE": 0, "FULL": 1, "BALANCE": 2, "ADDITIONAL": 3}
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _key(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex}"
+
+
+# ---------------------------------------------------------------- deadlines and policy
+
+def balance_due_at(resort: Resort, cfg, booking: Booking) -> datetime:
+    """Item 3 (decided): before check-in (hours/days) or at check-out. Unset = at check-in."""
+    tz = ZoneInfo(resort.timezone)
+    arrive = datetime.combine(booking.check_in, cfg.check_in_time, tz)
+    t, v = cfg.balance_deadline_type, cfg.balance_deadline_value or 0
+    if t == "AT_CHECK_OUT":
+        return datetime.combine(booking.check_out, cfg.check_out_time, tz)
+    if t == "HOURS_BEFORE_CHECKIN":
+        return arrive - timedelta(hours=v)
+    if t == "DAYS_BEFORE_CHECKIN":
+        return arrive - timedelta(days=v)
+    if t == "IMMEDIATE":
+        return now()
+    return arrive
+
+
+def current_policy(db: Session, resort_id: int) -> dict:
+    row = db.execute(text(
+        "SELECT id, policy_name, effective_from FROM resort_app.cancellation_policies WHERE resort_id = :r "
+        "AND is_active AND effective_from <= CURRENT_DATE AND (effective_to IS NULL OR effective_to >= CURRENT_DATE) "
+        "ORDER BY effective_from DESC LIMIT 1"), {"r": resort_id}).first()
+    if row is None:
+        raise HTTPException(409, "No cancellation policy is in force; bookings cannot be confirmed")
+    tiers = db.execute(text(
+        "SELECT tier_number, min_hours_before_checkin, max_hours_before_checkin, refund_percentage, applies_to "
+        "FROM resort_app.cancellation_policy_tiers WHERE policy_id = :p ORDER BY tier_number"), {"p": row[0]}).all()
+    return {"id": row[0], "policy_name": row[1], "effective_from": str(row[2]),
+            "tiers": [{"tier": t[0], "min_hours": str(t[1]), "max_hours": None if t[2] is None else str(t[2]),
+                       "refund_percentage": str(t[3]), "applies_to": t[4]} for t in tiers]}
+
+
+# ---------------------------------------------------------------- payment state (B8.13)
+
+def recompute(db: Session, booking: Booking, source: str, source_ref: str | None = None,
+              actor: int | None = None) -> str:
+    """The only code that writes the booking's payment position."""
+    pays = db.scalars(select(Payment).where(Payment.booking_id == booking.id)).all()
+    paid = sum((p.amount for p in pays if p.status in COUNTED), Decimal(0))
+    pay_ids = [p.id for p in pays] or [-1]
+    refunds = db.scalars(select(Refund).where(Refund.payment_id.in_(pay_ids))).all()
+    refunded = sum((r.amount for r in refunds if r.status == "SUCCESS"), Decimal(0))
+    pending_refund = any(r.status in ("PENDING", "PROCESSING") for r in refunds)
+    rows = sorted(db.scalars(select(ScheduleRow).where(ScheduleRow.booking_id == booking.id)).all(),
+                  key=lambda r: (SCHEDULE_ORDER[r.payment_component], r.id))
+    remaining = paid - refunded
+    t = now()
+    next_due = None
+    for r in rows:  # spread the money over the schedule in order
+        r.amount_paid = max(Decimal(0), min(remaining, r.amount_due))
+        remaining -= r.amount_paid
+        if r.amount_paid >= r.amount_due:
+            r.status = "PAID"
+        else:
+            r.status = "OVERDUE" if r.due_at <= t else ("PARTIALLY_PAID" if r.amount_paid > 0 else "PENDING")
+            next_due = r.due_at if next_due is None else min(next_due, r.due_at)
+    ended = booking.status in ("CANCELLED", "EXPIRED")
+    due = Decimal(0) if ended else (booking.total_amount or Decimal(0)) - (paid - refunded)
+    if any(p.status == "NEEDS_REVIEW" for p in pays):
+        state = "NEEDS_REVIEW"
+    elif ended and paid > 0 and (refunded > 0 or pending_refund):
+        state = "REFUNDED" if refunded >= paid else ("PARTIALLY_REFUNDED" if refunded > 0 else "REFUND_DUE")
+    elif paid == 0:
+        state = "NOT_PAID"
+    elif due <= 0:
+        state = "FULLY_PAID"
+    elif next_due is not None and next_due <= t:
+        state = "PENDING_BILL"       # item 3 (decided): unpaid after the deadline
+    elif any(r.payment_component == "ADDITIONAL" and r.status != "PAID" for r in rows):
+        state = "ADDITIONAL_DUE"
+    else:
+        state = "ADVANCE_PAID"
+    old = booking.payment_state
+    changed = (old != state or booking.amount_paid != paid or booking.amount_due != max(due, Decimal(0))
+               or booking.amount_refunded != refunded)
+    booking.amount_paid, booking.amount_refunded = paid, refunded
+    booking.amount_due = max(due, Decimal(0))
+    booking.next_due_at = next_due if due > 0 else None
+    booking.payment_state = state
+    if changed:
+        booking.payment_state_updated_at = t
+        db.execute(text(
+            "INSERT INTO resort_app.booking_payment_state_history (booking_id, old_state, new_state, amount_paid, "
+            "amount_due, source, source_ref, changed_by_user_id) VALUES (:b, CAST(:o AS resort_app.booking_payment_state), "
+            "CAST(:n AS resort_app.booking_payment_state), :p, :d, :s, :r, :u)"),
+            {"b": booking.id, "o": old, "n": state, "p": paid, "d": booking.amount_due, "s": source,
+             "r": source_ref, "u": actor})
+    db.flush()
+    return state
+
+
+def pending_bill_sweep(db: Session) -> int:
+    """Hourly job (B8.10): balances past their deadline become PENDING_BILL."""
+    ids = db.execute(text(
+        "SELECT id FROM resort_app.bookings WHERE status = 'CONFIRMED' AND amount_due > 0 AND next_due_at <= now() "
+        "AND payment_state <> 'PENDING_BILL' FOR UPDATE SKIP LOCKED")).scalars().all()
+    for bid in ids:
+        recompute(db, db.get(Booking, bid), "SCHEDULER", "balance deadline passed")
+    return len(ids)
+
+
+# ---------------------------------------------------------------- notifications
+
+def _notify(db: Session, booking: Booking, event: str, body: str, subject: str, key: str) -> None:
+    cust = db.get(Customer, booking.customer_id)
+    for channel, to in (("WHATSAPP", cust.mobile_e164), ("EMAIL", cust.email)):
+        if channel == "EMAIL" and not cust.email:
+            continue
+        messaging.queue(db, resort_id=booking.resort_id, booking_id=booking.id, customer_id=cust.id,
+                        event_code=event, channel=channel, to=to, subject=subject, body=body,
+                        dedupe_key=f"booking:{booking.id}:{key}:{channel}")
+
+
+# ---------------------------------------------------------------- starting a payment
+
+def _payable(db: Session, resort: Resort, booking: Booking, option: str) -> tuple[str, Decimal, InventoryAllocation]:
+    alloc = db.get(InventoryAllocation, booking.inventory_allocation_id)
+    cfg = effective_config(db, resort.id)
+    if booking.status == "PENDING_PAYMENT":
+        if alloc.status != "HELD" or alloc.hold_expires_at <= now():
+            raise HTTPException(409, "The hold on these dates has expired. Please start a new booking.")
+        if option not in ("ADVANCE", "FULL"):
+            raise HTTPException(422, "Choose ADVANCE or FULL for a new booking")
+        current_policy(db, resort.id)   # a booking cannot be confirmed without a policy
+        amount = min(cfg.advance_amount, booking.total_amount) if option == "ADVANCE" else booking.total_amount
+        return option, money(amount), alloc
+    if booking.status == "CONFIRMED" and booking.amount_due > 0:
+        if option not in ("BALANCE",):
+            raise HTTPException(422, "Only the balance can be paid on a confirmed booking")
+        return "BALANCE", money(booking.amount_due), alloc
+    raise HTTPException(409, f"Nothing to pay on this booking (status {booking.status}, due {booking.amount_due})")
+
+
+def start_online_payment(db: Session, resort: Resort, booking: Booking, option: str, return_url: str) -> dict:
+    kind, amount, alloc = _payable(db, resort, booking, option)
+    existing = db.scalar(select(Payment).where(
+        Payment.booking_id == booking.id, Payment.status == "INITIATED", Payment.is_offline.is_(False),
+        Payment.provider_order_id.is_not(None)).order_by(Payment.id.desc()).limit(1))
+    g = gw.gateway()
+    cust = db.get(Customer, booking.customer_id)
+    if existing and existing.payment_kind == kind and existing.amount == amount:
+        pay = existing           # retry of the same payment: reuse the order
+    else:
+        if existing:
+            existing.status, existing.failure_reason = "FAILED", "Superseded by a new payment attempt"
+            existing.updated_at = now()
+        key = _key("pay")
+        expires = alloc.hold_expires_at if booking.status == "PENDING_PAYMENT" else None
+        order = g.create_order(amount, f"{booking.booking_reference}-{kind}",
+                               {"booking_ref": booking.booking_reference, "payment_key": key}, expires)
+        pay = Payment(booking_id=booking.id, payment_kind=kind, provider=g.name, provider_order_id=order["id"],
+                      idempotency_key=key, amount=amount, currency="INR", status="INITIATED", is_offline=False,
+                      provider_order_expires_at=expires, created_at=now(), updated_at=now())
+        db.add(pay)
+        db.flush()
+    checkout = g.checkout(pay.provider_order_id, amount, f"{resort.name} booking {booking.booking_reference}",
+                          {"name": cust.full_name, "contact": cust.mobile_e164, "email": cust.email or ""}, return_url)
+    return {"payment_id": pay.id, "kind": kind, "amount": amount, "checkout": checkout}
+
+
+# ---------------------------------------------------------------- payment links (A6.5, B8.12)
+
+def create_link(db: Session, resort: Resort, booking: Booking, *, purpose: str, option: str, via_whatsapp: bool,
+                via_email: bool, actor: int, expires_at: datetime | None = None) -> PaymentLink:
+    if not (via_whatsapp or via_email):
+        raise HTTPException(422, "Send the link by WhatsApp, email or both")
+    cust = db.get(Customer, booking.customer_id)
+    if via_email and not cust.email:
+        raise HTTPException(422, "The guest has no email address; send the link by WhatsApp")
+    cfg = effective_config(db, resort.id)
+    if cfg.payment_link_validity_minutes is None:
+        raise HTTPException(409, "Payment links are switched off until the administrator sets the link validity")
+    kind, amount, alloc = _payable(db, resort, booking, option)
+    expires_at = expires_at or now() + timedelta(minutes=cfg.payment_link_validity_minutes)
+    key = _key("link")
+    g = gw.gateway()
+    link = g.create_link(amount, expires_at, f"{booking.booking_reference}-{kind}",
+                         f"{resort.name} booking {booking.booking_reference}",
+                         {"name": cust.full_name, "contact": cust.mobile_e164, **({"email": cust.email} if cust.email else {})},
+                         {"booking_ref": booking.booking_reference, "payment_key": key},
+                         f"{settings.public_web_url}/book?ref={booking.booking_reference}")
+    pay = Payment(booking_id=booking.id, payment_kind=kind, provider=g.name, idempotency_key=key, amount=amount,
+                  currency="INR", status="INITIATED", is_offline=False, created_at=now(), updated_at=now())
+    db.add(pay)
+    db.flush()
+    pl = PaymentLink(booking_id=booking.id, payment_id=pay.id, purpose="BOOKING" if kind in ("ADVANCE", "FULL") else purpose,
+                     provider=g.name, provider_link_id=link["id"], short_url=link["short_url"], amount=amount,
+                     status="CREATED", sent_via_whatsapp=via_whatsapp, sent_via_email=via_email,
+                     created_by_user_id=actor, created_at=now(), expires_at=expires_at)
+    db.add(pl)
+    db.flush()
+    until = expires_at.astimezone(ZoneInfo(resort.timezone)).strftime("%d %b %Y, %I:%M %p")
+    body = (f"{resort.name}: please pay {fmt_inr(amount)} for booking {booking.booking_reference} "
+            f"({booking.check_in:%d %b} to {booking.check_out:%d %b}) using this secure link: {link['short_url']} . "
+            f"The link and your dates are held until {until}.")
+    for channel, on, to in (("WHATSAPP", via_whatsapp, cust.mobile_e164), ("EMAIL", via_email, cust.email)):
+        if on:
+            messaging.queue(db, resort_id=resort.id, booking_id=booking.id, customer_id=cust.id,
+                            event_code="PAYMENT_LINK", channel=channel, to=to, body=body,
+                            subject=f"Payment link for booking {booking.booking_reference}",
+                            dedupe_key=f"link:{pl.id}:{channel}")
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payment_links", entity_id=pl.id,
+                action="CREATE", before=None, after={"booking": booking.booking_reference, "amount": amount,
+                                                     "expires_at": expires_at, "whatsapp": via_whatsapp,
+                                                     "email": via_email})
+    return pl
+
+
+def _release_unpaid_booking(db: Session, booking: Booking, reason: str, actor: int | None) -> None:
+    alloc = db.get(InventoryAllocation, booking.inventory_allocation_id)
+    if booking.status == "PENDING_PAYMENT":
+        if alloc.status == "HELD":
+            alloc.status, alloc.updated_at = ("RELEASED" if actor else "EXPIRED"), now()
+        booking.status, booking.updated_at = "EXPIRED", now()
+        db.add(BookingStatusHistory(booking_id=booking.id, old_status="PENDING_PAYMENT", new_status="EXPIRED",
+                                    changed_by_user_id=actor, change_reason=reason, changed_at=now()))
+        db.flush()
+
+
+def cancel_link(db: Session, resort: Resort, link: PaymentLink, actor: int) -> PaymentLink:
+    if link.status != "CREATED":
+        raise HTTPException(409, f"The link is already {link.status}")
+    link.status = "CANCELLED"
+    pay = db.get(Payment, link.payment_id)
+    if pay and pay.status == "INITIATED":
+        pay.status, pay.failure_reason, pay.updated_at = "FAILED", "Payment link cancelled by staff", now()
+    gw.gateway().cancel_link(link.provider_link_id)
+    booking = db.get(Booking, link.booking_id)
+    if link.purpose == "BOOKING":
+        _release_unpaid_booking(db, booking, "Payment link cancelled by staff; dates released", actor)
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payment_links", entity_id=link.id,
+                action="CANCEL", before={"status": "CREATED"}, after={"status": "CANCELLED"})
+    return link
+
+
+def expire_links(db: Session) -> int:
+    """B8.12: an unpaid link expires with its hold and is cancelled at the gateway."""
+    links = db.scalars(select(PaymentLink).where(PaymentLink.status == "CREATED", PaymentLink.expires_at <= now())
+                       .with_for_update(skip_locked=True)).all()
+    for link in links:
+        link.status = "EXPIRED"
+        pay = db.get(Payment, link.payment_id)
+        if pay and pay.status == "INITIATED":
+            pay.status, pay.failure_reason, pay.updated_at = "FAILED", "Payment link expired unpaid", now()
+        try:
+            gw.gateway().cancel_link(link.provider_link_id)
+        except gw.GatewayError:
+            pass  # reconciliation catches a payment that still arrives
+    return len(links)
+
+
+# ---------------------------------------------------------------- confirmation (B8.3)
+
+def _confirm(db: Session, resort: Resort, booking: Booking, alloc: InventoryAllocation, pay: Payment,
+             reason: str, actor: int | None) -> None:
+    policy = current_policy(db, resort.id)
+    old = booking.status
+    alloc.status, alloc.updated_at = "CONFIRMED", now()
+    db.flush()
+    booking.status, booking.confirmed_at, booking.updated_at = "CONFIRMED", now(), now()
+    booking.cancellation_policy_id, booking.cancellation_policy_snapshot = policy["id"], policy  # A7.4
+    db.add(BookingStatusHistory(booking_id=booking.id, old_status=old, new_status="CONFIRMED",
+                                changed_by_user_id=actor, change_reason=reason, changed_at=now()))
+    cfg = effective_config(db, resort.id)
+    if not db.scalar(select(ScheduleRow).where(ScheduleRow.booking_id == booking.id)):
+        if pay.payment_kind == "FULL":
+            db.add(ScheduleRow(booking_id=booking.id, payment_component="FULL", due_at=now(),
+                               amount_due=booking.total_amount, amount_paid=0, status="PENDING"))
+        else:
+            db.add(ScheduleRow(booking_id=booking.id, payment_component="ADVANCE", due_at=now(),
+                               amount_due=pay.amount, amount_paid=0, status="PENDING"))
+            rest = booking.total_amount - pay.amount
+            if rest > 0:
+                db.add(ScheduleRow(booking_id=booking.id, payment_component="BALANCE",
+                                   due_at=balance_due_at(resort, cfg, booking), amount_due=rest, amount_paid=0,
+                                   status="PENDING"))
+    db.flush()
+    _notify(db, booking, "BOOKING_CONFIRMED",
+            f"{resort.name}: booking {booking.booking_reference} is confirmed for {booking.check_in:%d %b %Y} to "
+            f"{booking.check_out:%d %b %Y}. Total {fmt_inr(booking.total_amount)}.",
+            f"Booking {booking.booking_reference} confirmed", "CONFIRMED")
+
+
+def _redact(p: dict) -> dict:
+    keep = ("id", "order_id", "amount", "currency", "status", "method", "captured", "created_at", "error_description")
+    return {k: p.get(k) for k in keep}
+
+
+def _find_payment(db: Session, gp: dict, link_id: str | None) -> Payment | None:
+    q = select(Payment).with_for_update()
+    for cond in ((Payment.provider_payment_id == gp["id"]),
+                 (Payment.provider_order_id == gp.get("order_id")) if gp.get("order_id") else None,
+                 (Payment.idempotency_key == (gp.get("notes") or {}).get("payment_key"))
+                 if (gp.get("notes") or {}).get("payment_key") else None):
+        if cond is not None:
+            p = db.scalar(q.where(cond).order_by(Payment.id.desc()).limit(1))
+            if p:
+                return p
+    if link_id:
+        pl = db.scalar(select(PaymentLink).where(PaymentLink.provider_link_id == link_id))
+        if pl and pl.payment_id:
+            return db.scalar(q.where(Payment.id == pl.payment_id))
+    return None
+
+
+def apply_gateway_payment(db: Session, resort: Resort, raw: dict, source: str, link_id: str | None = None,
+                          actor: int | None = None) -> str:
+    """Record a payment reported by the gateway. Idempotent: the same gateway payment twice
+    gives one outcome (DB-006)."""
+    gp = {"id": raw["id"], "order_id": raw.get("order_id"), "amount": gw.rupees(raw["amount"]),
+          "status": raw["status"], "method": gw.METHODS.get(raw.get("method"), "OTHER"), "notes": raw.get("notes") or {},
+          "error": raw.get("error_description")}
+    pay = _find_payment(db, gp, link_id)
+    if pay is None:
+        return "unmatched"
+    if pay.provider_payment_id == gp["id"] and pay.status != "INITIATED":
+        return "duplicate"
+    if gp["status"] in ("failed",):
+        if pay.status == "INITIATED":
+            pay.status, pay.failure_reason, pay.updated_at = "FAILED", (gp["error"] or "failed")[:200], now()
+            pay.provider_payment_id = gp["id"]
+        return "failed"
+    if gp["status"] not in ("captured", "authorized"):
+        return f"ignored status {gp['status']}"
+    if pay.status not in ("INITIATED", "FAILED"):
+        # A second, different gateway payment for an already-settled order: list it for Accounts.
+        _recon(db, pay, None, gp["id"], "STATUS_MISMATCH", "Second gateway payment for the same order")
+        return "listed for review"
+    booking = db.scalar(select(Booking).where(Booking.id == pay.booking_id).with_for_update())
+    alloc = db.scalar(select(InventoryAllocation).where(InventoryAllocation.id == booking.inventory_allocation_id)
+                      .with_for_update())
+    pay.provider_payment_id, pay.method = gp["id"], gp["method"]
+    pay.gateway_payload, pay.updated_at = _redact(raw), now()
+    if gp["amount"] != pay.amount:
+        pay.status = "NEEDS_REVIEW"
+        _recon(db, pay, None, gp["id"], "AMOUNT_MISMATCH",
+               f"Gateway amount {gp['amount']} differs from expected {pay.amount}")
+        recompute(db, booking, source, gp["id"], actor)
+        return "amount mismatch: needs review"
+    pay.status, pay.verified_at = "SUCCESS", now()
+    link = db.scalar(select(PaymentLink).where(PaymentLink.payment_id == pay.id))
+    if link and link.status in ("CREATED", "EXPIRED", "CANCELLED"):
+        link.status = "PAID"
+    outcome = "recorded"
+    if booking.status == "PENDING_PAYMENT":
+        late = alloc.hold_expires_at is not None and alloc.hold_expires_at <= now()
+        _confirm(db, resort, booking, alloc, pay,
+                 "Payment verified" + (" (after the hold time; rooms were still free)" if late else ""), actor)
+        outcome = "confirmed"
+    elif booking.status == "EXPIRED":
+        outcome = _late_payment(db, resort, booking, alloc, pay, actor)
+    db.flush()
+    recompute(db, booking, source, gp["id"], actor)
+    _notify(db, booking, "PAYMENT_RECEIVED",
+            f"{resort.name}: we received {fmt_inr(pay.amount)} for booking {booking.booking_reference}. "
+            f"Receipt RCPT/{pay.id:06d}. Amount still due: {fmt_inr(booking.amount_due)}.",
+            f"Receipt for booking {booking.booking_reference}", f"PAYMENT:{pay.id}")
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payments", entity_id=pay.id,
+                action=f"VERIFIED_{source}", before=None,
+                after={"booking": booking.booking_reference, "amount": pay.amount, "outcome": outcome,
+                       "provider_payment_id": gp["id"]})
+    return outcome
+
+
+def _late_payment(db: Session, resort: Resort, booking: Booking, alloc: InventoryAllocation, pay: Payment,
+                  actor: int | None) -> str:
+    """Item 12 (decided 28 Nov 2026): payment after the hold expired. Rooms still free -> confirm;
+    rooms taken -> refund automatically."""
+    sp = db.begin_nested()
+    try:
+        _confirm(db, resort, booking, alloc, pay, "Payment received after the hold expired; rooms were still free",
+                 actor)
+        sp.commit()
+        _recon(db, pay, None, pay.provider_payment_id, "LATE_SUCCESS",
+               "Late payment: rooms still free, booking confirmed automatically", status="RESOLVED")
+        return "late payment: confirmed"
+    except IntegrityError as exc:
+        sp.rollback()
+        if getattr(getattr(exc.orig, "diag", None), "constraint_name", None) != ROOM_CONFLICT:
+            raise
+    db.refresh(booking)
+    db.refresh(alloc)
+    refund = Refund(payment_id=pay.id, idempotency_key=_key("rfnd"), amount=pay.amount, status="PENDING",
+                    reason="Payment arrived after the hold expired and the dates were taken (automatic refund)",
+                    refund_type="LATE_PAYMENT", created_at=now(), updated_at=now())
+    db.add(refund)
+    db.flush()
+    execute_refund(db, resort, refund, actor=None)
+    _recon(db, pay, refund.id, pay.provider_payment_id, "LATE_SUCCESS",
+           "Late payment: dates already taken, refunded automatically", status="RESOLVED")
+    _notify(db, booking, "LATE_PAYMENT_REFUND",
+            f"{resort.name}: your payment of {fmt_inr(pay.amount)} for {booking.booking_reference} arrived after the "
+            f"hold on the dates had ended and the dates were booked by someone else. The full amount is being "
+            f"refunded to your original payment method.", f"Refund for {booking.booking_reference}", f"LATE:{pay.id}")
+    return "late payment: dates taken, refunded automatically"
+
+
+def _recon(db: Session, pay: Payment | None, refund_id: int | None, ref: str | None, kind: str, note: str,
+           status: str = "OPEN", day=None) -> None:
+    db.execute(text(
+        "INSERT INTO resort_app.payment_reconciliation_items (settlement_date, payment_id, refund_id, provider_reference, "
+        "mismatch_type, status, resolution_notes) VALUES (:d, :p, :r, :ref, :k, :s, :n) ON CONFLICT DO NOTHING"),
+        {"d": day or now().date(), "p": pay.id if pay else None, "r": refund_id, "ref": ref, "k": kind,
+         "s": status, "n": note})
+
+
+# ---------------------------------------------------------------- webhooks
+
+def handle_webhook(db: Session, resort: Resort, body: bytes, signature: str | None, event_id: str | None) -> dict:
+    valid = gw.verify_webhook(body, signature)
+    try:
+        evt = json.loads(body)
+    except ValueError:
+        evt = {}
+    etype = evt.get("event", "unknown")
+    event_id = event_id or f"noid-{gw.sign(body, 'x')[:24]}"
+    if not valid:
+        # DB-026: rejected and alerted (audit entry + log); the event is recorded for investigation.
+        db.execute(text("INSERT INTO resort_app.payment_webhook_events (provider, event_id, event_type, signature_valid, "
+                        "outcome) VALUES ('razorpay', :e, :t, false, 'rejected: invalid signature') "
+                        "ON CONFLICT DO NOTHING"), {"e": event_id, "t": etype[:60]})
+        write_audit(db, resort_id=resort.id, actor_user_id=None, entity_name="payment_webhook", entity_id=event_id,
+                    action="SIGNATURE_INVALID", before=None, after={"event": etype})
+        db.commit()
+        raise HTTPException(400, "Invalid webhook signature")
+    inserted = db.execute(text(
+        "INSERT INTO resort_app.payment_webhook_events (provider, event_id, event_type, signature_valid, payload) "
+        "VALUES ('razorpay', :e, :t, true, CAST(:p AS jsonb)) ON CONFLICT (provider, event_id) DO NOTHING RETURNING id"),
+        {"e": event_id, "t": etype[:60], "p": json.dumps({"event": etype, "contains": evt.get("contains")})}).scalar()
+    if inserted is None:
+        return {"status": "duplicate event ignored"}     # DB-025
+    payload = evt.get("payload", {})
+    outcome = "ignored"
+    if etype in ("payment.captured", "payment.authorized", "payment.failed", "payment_link.paid", "order.paid"):
+        p = payload.get("payment", {}).get("entity")
+        link_id = payload.get("payment_link", {}).get("entity", {}).get("id")
+        if p:
+            outcome = apply_gateway_payment(db, resort, p, "PAYMENT", link_id)
+    elif etype in ("refund.processed", "refund.failed"):
+        r = payload.get("refund", {}).get("entity", {})
+        outcome = refund_update(db, resort, r.get("id"), "SUCCESS" if etype == "refund.processed" else "FAILED")
+    elif etype == "payment.dispute.created":
+        outcome = record_dispute(db, resort, payload.get("dispute", {}).get("entity", {}))
+    db.execute(text("UPDATE resort_app.payment_webhook_events SET outcome = :o WHERE id = :i"),
+               {"o": outcome[:200], "i": inserted})
+    return {"status": "processed", "event": etype, "outcome": outcome}
+
+
+def record_dispute(db: Session, resort: Resort, d: dict) -> str:
+    pay = db.scalar(select(Payment).where(Payment.provider_payment_id == d.get("payment_id")).with_for_update())
+    if pay is None:
+        return "dispute for unknown payment"
+    db.execute(text("INSERT INTO resort_app.payment_disputes (payment_id, provider_dispute_id, amount, status) "
+                    "VALUES (:p, :d, :a, 'OPEN') ON CONFLICT (provider_dispute_id) DO NOTHING"),
+               {"p": pay.id, "d": d.get("id"), "a": gw.rupees(d.get("amount", 0))})
+    pay.status = "DISPUTED"
+    booking = db.get(Booking, pay.booking_id)
+    recompute(db, booking, "PAYMENT", d.get("id"))
+    messaging.queue(db, resort_id=resort.id, booking_id=booking.id, event_code="PAYMENT_DISPUTE", channel="EMAIL",
+                    to="accounts@resort.invalid", subject=f"Dispute on {booking.booking_reference}",
+                    body=f"The bank raised a dispute for payment {pay.provider_payment_id} ({fmt_inr(pay.amount)}).",
+                    dedupe_key=f"dispute:{d.get('id')}:EMAIL")
+    write_audit(db, resort_id=resort.id, actor_user_id=None, entity_name="payments", entity_id=pay.id,
+                action="DISPUTE_OPENED", before=None, after={"dispute": d.get("id")})
+    return "dispute recorded; staff notified"
+
+
+# ---------------------------------------------------------------- offline balance (D-26)
+
+def record_offline(db: Session, resort: Resort, booking: Booking, amount: Decimal, method: str, reference: str | None,
+                   actor: int) -> Payment:
+    cfg = effective_config(db, resort.id)
+    allowed = {"UPI": {"UPI"}, "CASH": {"CASH"}, "UPI_CASH": {"UPI", "CASH"}}.get(cfg.offline_balance_methods or "", set())
+    if not allowed:
+        raise HTTPException(409, "Offline balance payments are not accepted (administrator setting)")
+    if method not in allowed:
+        raise HTTPException(422, f"{method} is not accepted at the resort; allowed: {', '.join(sorted(allowed))}")
+    if booking.status != "CONFIRMED":
+        raise HTTPException(409, "Offline payments are only for the balance of a confirmed booking")
+    if amount <= 0 or amount > booking.amount_due:
+        raise HTTPException(422, f"Amount must be between ₹0.01 and the amount due ({fmt_inr(booking.amount_due)})")
+    if method == "UPI" and not reference:
+        raise HTTPException(422, "Enter the UPI transaction reference")
+    pay = Payment(booking_id=booking.id, payment_kind="BALANCE", provider="offline", idempotency_key=_key("off"),
+                  amount=money(amount), currency="INR", status="PENDING", is_offline=True, method=method,
+                  offline_reference=reference, recorded_by_user_id=actor, created_at=now(), updated_at=now())
+    db.add(pay)
+    db.flush()
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payments", entity_id=pay.id,
+                action="OFFLINE_RECORDED", before=None,
+                after={"booking": booking.booking_reference, "amount": pay.amount, "method": method,
+                       "reference": reference})
+    return pay
+
+
+def verify_offline(db: Session, resort: Resort, pay: Payment, actor: int, approve: bool, note: str | None) -> Payment:
+    if not pay.is_offline or pay.status != "PENDING":
+        raise HTTPException(409, "This is not an offline payment waiting for verification")
+    if pay.recorded_by_user_id == actor:
+        raise HTTPException(409, "A second person must verify an offline payment (four-eyes rule)")   # DB-029
+    booking = db.scalar(select(Booking).where(Booking.id == pay.booking_id).with_for_update())
+    pay.verified_by_user_id, pay.updated_at = actor, now()
+    if approve:
+        pay.status, pay.verified_at = "SUCCESS", now()
+        recompute(db, booking, "STAFF", f"offline:{pay.id}", actor)
+        _notify(db, booking, "PAYMENT_RECEIVED",
+                f"{resort.name}: we received {fmt_inr(pay.amount)} ({pay.method}) for booking "
+                f"{booking.booking_reference}. Receipt RCPT/{pay.id:06d}. Amount still due: {fmt_inr(booking.amount_due)}.",
+                f"Receipt for booking {booking.booking_reference}", f"PAYMENT:{pay.id}")
+    else:
+        pay.status, pay.failure_reason = "FAILED", (note or "Rejected at verification")[:200]
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payments", entity_id=pay.id,
+                action="OFFLINE_VERIFIED" if approve else "OFFLINE_REJECTED", before={"status": "PENDING"},
+                after={"status": pay.status, "note": note})
+    return pay
+
+
+# ---------------------------------------------------------------- refunds (D-29: admin approval)
+
+def _refundable_left(db: Session, pay: Payment) -> Decimal:
+    done = db.execute(text("SELECT COALESCE(sum(amount), 0) FROM resort_app.refunds WHERE payment_id = :p "
+                           "AND status IN ('PENDING', 'PROCESSING', 'SUCCESS')"), {"p": pay.id}).scalar()
+    return pay.amount - done
+
+
+def request_refund(db: Session, resort: Resort, pay: Payment, amount: Decimal, reason: str, actor: int) -> Refund:
+    if pay.status not in ("SUCCESS", "PARTIALLY_REFUNDED"):
+        raise HTTPException(409, "Only a successful payment can be refunded")
+    if amount <= 0 or amount > _refundable_left(db, pay):
+        raise HTTPException(422, f"Refund must be between ₹0.01 and {fmt_inr(_refundable_left(db, pay))}")
+    r = Refund(payment_id=pay.id, idempotency_key=_key("rfnd"), amount=money(amount), status="PENDING", reason=reason,
+               refund_type="MANUAL", initiated_by_user_id=actor, created_at=now(), updated_at=now())
+    db.add(r)
+    db.flush()
+    recompute(db, db.get(Booking, pay.booking_id), "REFUND", f"refund:{r.id}", actor)
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="refunds", entity_id=r.id,
+                action="REQUESTED", before=None, after={"payment": pay.id, "amount": r.amount, "reason": reason})
+    return r
+
+
+def decide_refund(db: Session, resort: Resort, r: Refund, actor: int, approve: bool, note: str | None) -> Refund:
+    if r.status != "PENDING":
+        raise HTTPException(409, f"Refund is already {r.status}")
+    if r.initiated_by_user_id == actor:
+        raise HTTPException(409, "The person who requested a refund cannot approve it")
+    r.approved_by_user_id, r.updated_at = actor, now()
+    if approve:
+        execute_refund(db, resort, r, actor)
+    else:
+        r.status = "REJECTED"
+        r.reason = f"{r.reason or ''} | Rejected: {note or ''}"[:2000]
+        recompute(db, db.get(Booking, db.get(Payment, r.payment_id).booking_id), "REFUND", f"refund:{r.id}", actor)
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="refunds", entity_id=r.id,
+                action="APPROVED" if approve else "REJECTED", before={"status": "PENDING"}, after={"status": r.status})
+    return r
+
+
+def execute_refund(db: Session, resort: Resort, r: Refund, actor: int | None) -> None:
+    pay = db.get(Payment, r.payment_id)
+    r.method = pay.method
+    if pay.is_offline:
+        r.status = "SUCCESS"           # cash / UPI returned at the desk
+    else:
+        res = gw.gateway().refund(pay.provider_payment_id, r.amount, r.idempotency_key,
+                                  {"refund_key": r.idempotency_key})
+        r.provider_refund_id = res["id"]
+        r.status = "SUCCESS" if res["status"] == "processed" else "PROCESSING"
+    r.updated_at = now()
+    db.flush()
+    if r.status == "SUCCESS":
+        _refund_succeeded(db, resort, r, actor)
+
+
+def refund_update(db: Session, resort: Resort, provider_refund_id: str | None, status: str) -> str:
+    r = db.scalar(select(Refund).where(Refund.provider_refund_id == provider_refund_id).with_for_update())
+    if r is None:
+        return "unknown refund"
+    if r.status in ("SUCCESS", "FAILED"):
+        return "duplicate"
+    r.status, r.updated_at = status, now()
+    if status == "SUCCESS":
+        _refund_succeeded(db, resort, r, None)
+    return f"refund {status.lower()}"
+
+
+def _refund_succeeded(db: Session, resort: Resort, r: Refund, actor: int | None) -> None:
+    pay = db.get(Payment, r.payment_id)
+    left = _refundable_left(db, pay)
+    pay.status = "REFUNDED" if left <= 0 and not db.execute(text(
+        "SELECT 1 FROM resort_app.refunds WHERE payment_id = :p AND status IN ('PENDING','PROCESSING')"),
+        {"p": pay.id}).first() else "PARTIALLY_REFUNDED"
+    booking = db.get(Booking, pay.booking_id)
+    recompute(db, booking, "REFUND", f"refund:{r.id}", actor)
+    from app.services import invoices   # credit note if the stay was already invoiced (A6.6, DB-028)
+    invoices.credit_note_for_refund(db, resort, booking, r)
+    _notify(db, booking, "REFUND_PROCESSED",
+            f"{resort.name}: a refund of {fmt_inr(r.amount)} for booking {booking.booking_reference} has been processed.",
+            f"Refund for {booking.booking_reference}", f"REFUND:{r.id}")
+
+
+# ---------------------------------------------------------------- read models
+
+def payment_view(db: Session, booking: Booking) -> dict:
+    pays = db.scalars(select(Payment).where(Payment.booking_id == booking.id).order_by(Payment.id)).all()
+    ids = [p.id for p in pays] or [-1]
+    refunds = db.scalars(select(Refund).where(Refund.payment_id.in_(ids)).order_by(Refund.id)).all()
+    sched = sorted(db.scalars(select(ScheduleRow).where(ScheduleRow.booking_id == booking.id)).all(),
+                   key=lambda r: SCHEDULE_ORDER[r.payment_component])
+    links = db.scalars(select(PaymentLink).where(PaymentLink.booking_id == booking.id).order_by(PaymentLink.id)).all()
+    hist = db.execute(text("SELECT old_state::text, new_state::text, amount_paid, amount_due, source, source_ref, "
+                           "changed_at FROM resort_app.booking_payment_state_history WHERE booking_id = :b ORDER BY id"),
+                      {"b": booking.id}).all()
+    return {
+        "state": booking.payment_state, "total": booking.total_amount, "amount_paid": booking.amount_paid,
+        "amount_refunded": booking.amount_refunded, "amount_due": booking.amount_due, "next_due_at": booking.next_due_at,
+        "payments": [{"id": p.id, "receipt": f"RCPT/{p.id:06d}" if p.status in COUNTED else None, "kind": p.payment_kind,
+                      "amount": p.amount, "status": p.status, "method": p.method, "offline": p.is_offline,
+                      "reference": p.offline_reference or p.provider_payment_id, "order_id": p.provider_order_id,
+                      "recorded_by_user_id": p.recorded_by_user_id, "verified_by_user_id": p.verified_by_user_id,
+                      "failure_reason": p.failure_reason, "created_at": p.created_at, "verified_at": p.verified_at}
+                     for p in pays],
+        "refunds": [{"id": r.id, "payment_id": r.payment_id, "amount": r.amount, "status": r.status,
+                     "type": r.refund_type, "reason": r.reason, "provider_refund_id": r.provider_refund_id,
+                     "initiated_by_user_id": r.initiated_by_user_id, "approved_by_user_id": r.approved_by_user_id,
+                     "created_at": r.created_at} for r in refunds],
+        "schedule": [{"component": s.payment_component, "due_at": s.due_at, "amount_due": s.amount_due,
+                      "amount_paid": s.amount_paid, "status": s.status} for s in sched],
+        "links": [{"id": link.id, "amount": link.amount, "status": link.status, "url": link.short_url,
+                   "expires_at": link.expires_at, "whatsapp": link.sent_via_whatsapp, "email": link.sent_via_email}
+                  for link in links],
+        "history": [{"old": h[0], "new": h[1], "amount_paid": h[2], "amount_due": h[3], "source": h[4], "ref": h[5],
+                     "at": h[6]} for h in hist],
+    }
+
+
+def receipt(db: Session, resort: Resort, pay: Payment) -> dict:
+    if pay.status not in COUNTED:
+        raise HTTPException(404, "No receipt: the payment is not successful")
+    booking = db.get(Booking, pay.booking_id)
+    cust = db.get(Customer, booking.customer_id)
+    return {"receipt_number": f"RCPT/{pay.id:06d}", "issued_at": pay.verified_at,
+            "resort": {"name": resort.name, "legal_name": resort.legal_name, "gstin": resort.gstin,
+                       "address": resort.billing_address},
+            "customer": {"name": cust.full_name, "mobile": cust.mobile_e164},
+            "booking": {"reference": booking.booking_reference, "check_in": booking.check_in,
+                        "check_out": booking.check_out, "total": booking.total_amount},
+            "payment": {"kind": pay.payment_kind, "amount": pay.amount, "method": pay.method,
+                        "reference": pay.offline_reference or pay.provider_payment_id, "offline": pay.is_offline},
+            "amount_paid_to_date": booking.amount_paid - booking.amount_refunded, "amount_due": booking.amount_due,
+            "note": "This is a payment receipt, not a tax invoice. The tax invoice is issued at check-out."}
+
+
+def open_links(db: Session, resort: Resort) -> list[dict]:
+    rows = db.execute(text(
+        "SELECT l.id, l.amount, l.status, l.expires_at, l.short_url, l.sent_via_whatsapp, l.sent_via_email, "
+        "l.created_at, b.booking_reference, c.full_name, c.mobile_e164, u.display_name AS created_by "
+        "FROM resort_app.payment_links l JOIN resort_app.bookings b ON b.id = l.booking_id "
+        "JOIN resort_app.customers c ON c.id = b.customer_id LEFT JOIN resort_app.users u ON u.id = l.created_by_user_id "
+        "WHERE b.resort_id = :r AND l.status = 'CREATED' ORDER BY l.expires_at"), {"r": resort.id})
+    return [dict(r._mapping) for r in rows]
+

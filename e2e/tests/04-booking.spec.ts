@@ -88,7 +88,7 @@ test.describe.serial('Phase 2: booking engine', () => {
     await expect(page.getByTestId('hold-confirmation')).toBeVisible()
     await expect(page.getByTestId('hold-status')).toHaveText('PENDING PAYMENT')
     await expect(page.getByTestId('hold-total')).toHaveText('₹4,570')
-    await expect(page.getByTestId('countdown')).toHaveText(/^(10:00|9:[0-5]\d)$/)
+    await expect(page.getByTestId('countdown')).toHaveText(/^(30:00|29:[0-5]\d)$/) // item 12: 30-minute hold
     reference = (await page.getByTestId('hold-reference').textContent())!.trim()
     expect(reference).toMatch(/^LR-[A-Z2-7]{8}$/)
     test.info().annotations.push({ type: 'booking-reference', description: reference })
@@ -266,7 +266,7 @@ test.describe.serial('Phase 2: booking engine', () => {
   })
 
   test('E2E-29 SMS OTP: until a provider is configured the dummy sender records the message (not delivered, no code stored)', async () => {
-    await page.getByRole('link', { name: 'SMS outbox' }).click()
+    await page.getByRole('link', { name: 'Message outbox' }).click()
     await expect(page.getByTestId('sms-provider')).toContainText('no SMS provider is configured yet')
     const rows = page.getByTestId('sms-table').locator('tbody tr')
     await expect(rows.first()).toContainText('OTP_CODE')

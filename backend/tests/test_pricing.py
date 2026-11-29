@@ -52,7 +52,7 @@ def test_itemised_breakdown_and_validity(client, R):
     assert amt(q["payment_options"]["ADVANCE"]["pay_now"]) == D("1000")
     assert amt(q["payment_options"]["ADVANCE"]["balance"]) == D("3570")
     assert amt(q["non_refundable_amount"]) == D("1000")
-    assert q["balance_note"].endswith("(open item 3)")
+    assert q["balance_note"] is None and q["balance_due_at"]            # item 3 decided: deadline set
     valid = datetime.fromisoformat(q["valid_until"]) - datetime.fromisoformat(q["quoted_at"])
     assert valid == timedelta(minutes=30)
     assert q["guests"]["free_children"] == 1                         # age 4 <= free-child age 5

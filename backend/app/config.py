@@ -25,6 +25,18 @@ class Settings(BaseSettings):
     otp_dev_echo: bool = False         # TEST ENVIRONMENTS ONLY: return the code in the API response
 
     hold_expiry_interval_seconds: int = 30  # B8.10: expire holds every 30-60 s
+    outbox_interval_seconds: int = 5        # B8.10: outbox dispatcher every 5-10 s
+
+    # Payments (D-40 decided: Razorpay). Until live keys are configured, the Razorpay
+    # SIMULATOR is used: a test checkout page that sends signed Razorpay-format webhooks.
+    payment_gateway: str = "simulator"      # "simulator" or "razorpay"
+    razorpay_key_id: str = ""
+    razorpay_key_secret: str = ""
+    razorpay_webhook_secret: str = "dev-only-razorpay-webhook-secret"
+    public_api_url: str = "http://localhost:8010"   # used in links the guest's browser opens
+    public_web_url: str = "http://localhost:5180"
+    email_provider: str = "dummy"           # email service not chosen yet
+    whatsapp_provider: str = "dummy"        # Meta WhatsApp Cloud API arrives in Phase 7
 
     @property
     def jwks_url(self) -> str:

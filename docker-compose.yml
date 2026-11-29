@@ -1,4 +1,4 @@
-# Lakshmi Resort Booking Management System - Phases 1-2 (Foundation, Booking engine)
+# Lakshmi Resort Booking Management System - Phases 1-3 (Foundation, Booking engine, Payments)
 # Infra:   docker compose up -d db keycloak
 # Full:    docker compose --profile app up -d --build
 name: lakshmi-resort
@@ -43,6 +43,13 @@ services:
       OTP_HMAC_SECRET: ${OTP_HMAC_SECRET:-dev-only-otp-hmac-secret-change-me-32bytes}
       # TEST ENVIRONMENT ONLY: no SMS provider yet, so the API returns the OTP code. Never set in production.
       OTP_DEV_ECHO: ${OTP_DEV_ECHO:-true}
+      # Payments (D-40: Razorpay). Until live keys are set, the Razorpay SIMULATOR is used (test only).
+      PAYMENT_GATEWAY: ${PAYMENT_GATEWAY:-simulator}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-dev-only-razorpay-webhook-secret}
+      PUBLIC_API_URL: http://localhost:8010
+      PUBLIC_WEB_URL: http://localhost:5180
     ports: ["8010:8010"]
     depends_on:
       db: { condition: service_healthy }

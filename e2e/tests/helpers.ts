@@ -54,7 +54,16 @@ export async function login(page: Page, user: string, opts: { shots?: string } =
   await page.locator('#kc-login').click()
   await page.locator('#otp').waitFor()
   if (opts.shots) await shot(page, `${opts.shots}-b-mfa-prompt`)
-  await page.locator('#otp').fill(await freshTotp(user))
-  await page.locator('#kc-login').click()
-  await expect(page.getByTestId('who')).toBeVisible()
+  for (let attempt = 0; ; attempt++) {
+    await page.locator('#otp').fill(await freshTotp(user))
+    await page.locator('#kc-login').click()
+    const outcome = await Promise.race([
+      page.getByTestId('who').waitFor({ timeout: 20_000 }).then(() => 'in'),
+      page.getByText('Invalid authenticator code').waitFor({ timeout: 20_000 }).then(() => 'reused'),
+    ])
+    if (outcome === 'in') return
+    // Keycloak refuses a code already used (e.g. by a test run seconds earlier): wait for the next code.
+    if (attempt >= 2) throw new Error(`Login for ${user} kept failing with "Invalid authenticator code"`)
+    lastStep[user] = Math.floor(Date.now() / 30000)
+  }
 }

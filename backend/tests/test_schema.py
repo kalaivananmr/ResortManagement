@@ -31,6 +31,11 @@ PHASE2_TABLES = {
     "allocation_rooms": {"allocation_id", "room_id", "stay_dates", "status"},
     "otp_challenges": {"id", "resort_id", "mobile_e164", "code_hash", "delivery_channel", "requested_ip",
                        "attempts", "max_attempts", "expires_at", "verified_at", "created_at"},
+    # Phase 3 (migration 0008)
+    "payment_webhook_events": {"id", "provider", "event_id", "event_type", "signature_valid", "outcome", "payload",
+                               "received_at"},
+    "reconciliation_runs": {"id", "resort_id", "settlement_date", "triggered_by_user_id", "fixed_count",
+                            "open_count", "summary", "started_at", "finished_at"},
 }
 PHASE2_COLUMNS = {
     "inventory_allocations": {"client_ip", "device_id"},
@@ -39,7 +44,11 @@ PHASE2_COLUMNS = {
     "pricing_rules": {"room_id"},
     "resort_configuration": {"children_count_in_standard", "free_child_max_age", "quote_validity_minutes",
                              "otp_validity_minutes", "otp_max_attempts", "otp_requests_per_mobile_per_hour",
-                             "otp_requests_per_ip_per_hour", "holds_per_customer_per_day", "holds_per_ip_per_hour"},
+                             "otp_requests_per_ip_per_hour", "holds_per_customer_per_day", "holds_per_ip_per_hour",
+                             "offline_balance_methods"},
+    "resorts": {"legal_name", "gstin", "billing_address", "state_name", "invoice_prefix"},
+    "refunds": {"refund_type"},
+    "invoices": {"refund_id", "printed_count"},
 }
 
 
@@ -59,7 +68,7 @@ def test_schema_matches_consolidated_spec(runtime_tx):
     assert set(actual) == set(expected), f"table mismatch: {set(actual) ^ set(expected)}"
     for t, cols in expected.items():
         assert actual[t] == cols, f"{t}: {actual[t] ^ cols}"
-    assert len(actual) == 50
+    assert len(actual) == 52
 
 
 def test_api_connects_as_non_owner_runtime_role(runtime_tx):

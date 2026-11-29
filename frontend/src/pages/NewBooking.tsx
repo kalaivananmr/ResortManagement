@@ -6,7 +6,7 @@ import { ApiError, api, send } from '../api'
 import { QuoteView, StayForm, defaultStay, useRooms, type Quote, type Stay } from '../booking'
 import { Page, inr, useScrollIntoView } from '../ui'
 
-type Held = { reference: string; status: string; price: { total: number }; allocation: { hold_expires_at: string } }
+type Held = { reference: string; status: string; price: { total: number }; allocation: { hold_expires_at: string }; payment_detail: { links: { url: string; amount: number; expires_at: string }[] } }
 
 export default function NewBooking() {
   const rooms = useRooms()
@@ -14,6 +14,7 @@ export default function NewBooking() {
   const [quote, setQuote] = useState<Quote | null>(null)
   const [guest, setGuest] = useState({ full_name: '', mobile: '', email: '', channel: 'VOICE' })
   const [read, setRead] = useState(false)
+  const [link, setLink] = useState({ payment_option: 'ADVANCE', send_whatsapp: true, send_email: false })
   const [held, setHeld] = useState<Held | null>(null)
   const [err, setErr] = useState('')
   const errRef = useScrollIntoView<HTMLDivElement>(err)
@@ -34,6 +35,7 @@ export default function NewBooking() {
       {held && (
         <div className="banner ok" data-testid="staff-hold-ok">
           Held as <Link to={`/bookings/${held.reference}`}><strong data-testid="staff-hold-ref">{held.reference}</strong></Link> — total {inr(held.price.total)}, status {held.status}.
+          {held.payment_detail.links[0] && <> Payment link for {inr(held.payment_detail.links[0].amount)} sent; the dates are held until {new Date(held.payment_detail.links[0].expires_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', timeStyle: 'short' })}. <a data-testid="staff-link-url" href={held.payment_detail.links[0].url} target="_blank" rel="noreferrer">Open link</a></>}
         </div>
       )}
       <div className="panel">
@@ -59,6 +61,14 @@ export default function NewBooking() {
                 <option value="VOICE">Phone call</option><option value="WHATSAPP">WhatsApp (number verified by platform)</option>
               </select></label>
           </div>
+          <h3>Payment link (A6.5)</h3>
+          <div className="row">
+            <label className="row"><input type="radio" name="opt" checked={link.payment_option === 'ADVANCE'} onChange={() => setLink({ ...link, payment_option: 'ADVANCE' })} /> Advance {quote && inr(quote.payment_options.ADVANCE.pay_now)}</label>
+            <label className="row"><input type="radio" name="opt" data-testid="link-full" checked={link.payment_option === 'FULL'} onChange={() => setLink({ ...link, payment_option: 'FULL' })} /> Full {quote && inr(quote.payment_options.FULL.pay_now)}</label>
+            <span className="spacer" />
+            <label className="row"><input type="checkbox" data-testid="link-whatsapp" checked={link.send_whatsapp} onChange={(e) => setLink({ ...link, send_whatsapp: e.target.checked })} /> WhatsApp</label>
+            <label className="row"><input type="checkbox" data-testid="link-email" checked={link.send_email} onChange={(e) => setLink({ ...link, send_email: e.target.checked })} /> Email</label>
+          </div>
           <label className="row" style={{ margin: '14px 0' }}>
             <input type="checkbox" data-testid="terms-read" checked={read} onChange={(e) => setRead(e.target.checked)} />
             I have read the terms and house rules to the guest and the guest accepted them.
@@ -66,9 +76,9 @@ export default function NewBooking() {
           <button data-testid="staff-hold" disabled={!read}
             onClick={() => run(async () => setHeld(await api<Held>('/api/staff/bookings', {
               method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-              body: JSON.stringify({ ...stay, ...guest, email: guest.email || null, terms_read_to_guest: read }),
+              body: JSON.stringify({ ...stay, ...guest, ...link, email: guest.email || null, terms_read_to_guest: read }),
             })))}>
-            Hold dates for this guest
+            Hold dates and send payment link
           </button>
         </div>
       )}

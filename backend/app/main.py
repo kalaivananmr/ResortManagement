@@ -10,44 +10,73 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.db import SessionLocal, engine
-from app.routers import admin, admin_pricing, booking, common, staff
+from app.routers import admin, admin_pricing, booking, common, finance, payments_api, staff
 from app.services.audit import correlation_id_var
+from app.services import messaging, payments
 from app.services.inventory import expire_holds
 
 log = logging.getLogger("jobs")
 
 
 def run_expiry_once() -> int:
-    """B8.2 / B8.10: idempotent; safe on several workers."""
+    """B8.2 / B8.10 / B8.12: expire holds and their payment links. Idempotent; safe on several workers."""
     with SessionLocal() as db:
         n = len(expire_holds(db))
+        payments.expire_links(db)
         db.commit()
         return n
 
 
-async def _expiry_loop():
+def run_outbox_once() -> int:
+    """B8.7: send due notifications."""
+    with SessionLocal() as db:
+        n = messaging.dispatch(db)
+        db.commit()
+        return n
+
+
+def run_hourly_once() -> None:
+    """B8.10: pending-bill flagging (item 3) and yesterday's reconciliation if not yet run."""
+    from datetime import timedelta
+    from sqlalchemy import text as sa_text
+    from app.auth import get_resort
+    from app.services import reconciliation
+    from app.services.config_service import resort_today
+    with SessionLocal() as db:
+        payments.pending_bill_sweep(db)
+        resort = get_resort(db)
+        day = resort_today(db, resort.id) - timedelta(days=1)
+        if not db.execute(sa_text("SELECT 1 FROM resort_app.reconciliation_runs WHERE settlement_date = :d"),
+                          {"d": day}).first():
+            reconciliation.run(db, resort, day, None)
+        db.commit()
+
+
+async def _loop(job, seconds: int, name: str):
     while True:
         try:
-            n = await run_in_threadpool(run_expiry_once)
-            if n:
-                log.info("Expired %s hold(s)", n)
-        except Exception:  # keep the worker alive; next run retries
-            log.exception("Hold expiry run failed")
-        await asyncio.sleep(settings.hold_expiry_interval_seconds)
+            await run_in_threadpool(job)
+        except Exception:  # keep the worker alive; the next run retries
+            log.exception("%s run failed", name)
+        await asyncio.sleep(seconds)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    task = asyncio.create_task(_expiry_loop()) if settings.hold_expiry_interval_seconds > 0 else None
+    tasks = []
+    if settings.hold_expiry_interval_seconds > 0:
+        tasks = [asyncio.create_task(_loop(run_expiry_once, settings.hold_expiry_interval_seconds, "hold expiry")),
+                 asyncio.create_task(_loop(run_outbox_once, settings.outbox_interval_seconds, "outbox")),
+                 asyncio.create_task(_loop(run_hourly_once, 3600, "hourly jobs"))]
     yield
-    if task:
-        task.cancel()
+    for t in tasks:
+        t.cancel()
 
 
 app = FastAPI(
     title="Lakshmi Resort Booking Management API",
-    version="0.2.0-phase2",
-    description="Phases 1-2 (Foundation, Booking engine) of the Resort Booking Management System, spec v2.0.",
+    version="0.3.0-phase3",
+    description="Phases 1-3 (Foundation, Booking engine, Payments) of the Resort Booking Management System, spec v2.0.",
     lifespan=lifespan,
 )
 
@@ -85,3 +114,6 @@ app.include_router(booking.router)
 app.include_router(staff.router)
 app.include_router(admin.router)
 app.include_router(admin_pricing.router)
+app.include_router(payments_api.router)
+app.include_router(payments_api.sim)
+app.include_router(finance.router)
