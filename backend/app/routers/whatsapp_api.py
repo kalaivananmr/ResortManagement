@@ -22,7 +22,12 @@ sim = APIRouter(prefix="/api/sim-whatsapp", tags=["whatsapp simulator (test only
 
 def process(raw: bytes, sig: str | None) -> list[int]:
     """Verify, store and answer; then send the replies straight away (the outbox job retries any failure)."""
-    whatsapp.verify(raw, sig)
+    try:
+        whatsapp.verify(raw, sig)
+    except HTTPException:
+        from app.services.health import record_security_event
+        record_security_event("WEBHOOK_SIGNATURE_REJECTED", "whatsapp", {"bytes": len(raw)})
+        raise
     try:
         payload = json.loads(raw)
     except ValueError as exc:

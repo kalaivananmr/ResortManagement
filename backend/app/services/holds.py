@@ -130,13 +130,19 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
         guest_count=g["total"], adult_count=g["adults"], child_count=g["children"], status="PENDING_PAYMENT",
         booking_channel=ctx.channel, currency="INR", created_at=now, updated_at=now,
         idempotency_key=ctx.idempotency_key, created_by_user_id=ctx.actor_user_id,
-        subtotal_amount=quote["subtotal"], discount_amount=0, tax_amount=quote["tax_total"],
+        subtotal_amount=quote["subtotal"], discount_amount=quote["discount_total"], tax_amount=quote["tax_total"],
         total_amount=quote["total"], non_refundable_amount=quote["non_refundable_amount"],
         payment_state="NOT_PAID", amount_paid=0, amount_refunded=0, amount_due=quote["total"], whole_resort=quote["whole_resort"],
         rounding_adjustment=quote["rounding_adjustment"], price_list_as_of=quote["price_list_as_of"],
         customer_mobile_verified=customer.mobile_verified_at is not None)
     db.add(booking)
     db.flush()
+    d = quote.get("discount")
+    if d:   # D-34: the discount is part of the price snapshot
+        booking.discount_rule_id, booking.discount_code = d.get("rule_id"), d.get("code")
+        if d["source"] == "MANUAL":
+            booking.manual_discount_percent, booking.manual_discount_reason = d["percent"], req.manual_discount_reason
+            booking.discount_by_user_id = ctx.actor_user_id
     for guest in quote["guest_list"]:
         db.add(BookingGuest(booking_id=booking.id, guest_type=guest["guest_type"], age_years=guest["age"]))
     for ln in quote["lines"]:
@@ -144,7 +150,7 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
             booking_id=booking.id, service_date=ln["service_date"], line_type=ln["line_type"],
             description=ln["description"], quantity=ln["quantity"], unit_amount=ln["unit_amount"],
             tax_amount=ln["tax_amount"], line_total=ln["line_total"], source_rule_id=ln["source_rule_id"],
-            room_id=ln["room_id"], created_at=now,
+            room_id=ln["room_id"], created_at=now, discount_amount=ln.get("discount_amount", 0),
             tax_detail=[{**d, "rate": str(d["rate"]), "amount": str(d["amount"])} for d in ln["tax_detail"]]))
     if req.food:
         from app.services.food import save_selections
@@ -201,8 +207,12 @@ def booking_view(db: Session, booking: Booking, staff: bool) -> dict:
                   "non_refundable": booking.non_refundable_amount, "price_list_as_of": booking.price_list_as_of,
                   "lines": [{"service_date": ln.service_date, "line_type": ln.line_type, "description": ln.description,
                              "quantity": ln.quantity, "unit_amount": ln.unit_amount, "line_total": ln.line_total,
-                             "tax_amount": ln.tax_amount, "tax_detail": ln.tax_detail, "room_id": ln.room_id}
-                            for ln in lines]},
+                             "tax_amount": ln.tax_amount, "tax_detail": ln.tax_detail, "room_id": ln.room_id,
+                             "discount_amount": ln.discount_amount}
+                            for ln in lines],
+                  "discount": booking.discount_amount, "discount_code": booking.discount_code,
+                  "manual_discount_percent": booking.manual_discount_percent,
+                  "manual_discount_reason": booking.manual_discount_reason},
         "payment": {"state": booking.payment_state, "amount_paid": booking.amount_paid,
                     "amount_due": booking.amount_due,
                     "note": "Online payment is added in Phase 3; the booking is confirmed only after a verified payment."},

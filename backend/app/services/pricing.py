@@ -149,6 +149,10 @@ class StayRequest:
     room_ids: list[int] = field(default_factory=list)
     whole_resort: bool = False
     food: list = field(default_factory=list)        # meal choices (A8.3), validated and priced with the stay
+    promo_code: str | None = None                   # D-34: guest's promo code
+    discount_rule_id: int | None = None             # re-pricing a booking: keep its discount rule
+    manual_discount_percent: Decimal | None = None  # D-34: staff manual discount (capped by configuration)
+    manual_discount_reason: str | None = None
 
 
 def active_rooms(db: Session, resort_id: int) -> list[Room]:
@@ -304,6 +308,7 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
     whole_std = cfg.standard_guest_count or sum(r.standard_guest_count or r.max_guests for r in rooms)
     rooms_std = sum(r.standard_guest_count or r.max_guests for r in rooms)
     extra_summary = None
+    per_night: list[tuple] = []
 
     for night in nights:
         night_lines: list[dict] = []
@@ -345,7 +350,27 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
             if qty:
                 night_lines.append(_line(night, f"EXTRA_{gtype}", f"{label} × {qty} above standard occupancy of {standard}",
                                          None, qty, rule.charge_per_guest, None))
-        # Tax band is chosen on the value per room per night (B6.12.6 "tax bands").
+        per_night.append((night, night_lines, package))
+
+    # D-34: one discount on the stay charges (rooms and extra guests), before tax; food is not discounted.
+    stay_value = sum((ln["line_total"] for _, nl, _ in per_night for ln in nl), Decimal(0))
+    from app.services.discounts import choose as choose_discount
+    discount = choose_discount(db, resort.id, cfg, check_in=req.check_in, nights=len(nights), stay_value=stay_value,
+                               promo_code=req.promo_code, rule_id=req.discount_rule_id,
+                               manual_percent=req.manual_discount_percent, errors=errors)
+    all_stay_lines = [ln for _, nl, _ in per_night for ln in nl]
+    for ln in all_stay_lines:
+        ln["discount_amount"] = Decimal(0)
+    if discount:
+        left = discount["amount"]
+        for i, ln in enumerate(all_stay_lines):     # share the discount over the lines; the last takes the rest
+            cut = left if i == len(all_stay_lines) - 1 else min(left, money(ln["line_total"] * discount["amount"] / stay_value))
+            cut = min(cut, ln["line_total"])
+            ln["discount_amount"], ln["line_total"] = cut, ln["line_total"] - cut
+            left -= cut
+
+    for night, night_lines, package in per_night:
+        # Tax band is chosen on the value per room per night, after any discount (B6.12.6 "tax bands").
         night_value = sum((ln["line_total"] for ln in night_lines), Decimal(0))
         unit_value = money(night_value / len(rooms))
         for ln in night_lines:
@@ -402,7 +427,8 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
         "guest_list": g["guests"],
         "occupancy": extra_summary,
         "lines": lines, "nightly": nightly,
-        "subtotal": subtotal, "discount_total": Decimal(0), "tax_total": tax_total,
+        "subtotal": subtotal, "discount_total": discount["amount"] if discount else Decimal(0), "discount": discount,
+        "stay_value_before_discount": stay_value, "tax_total": tax_total,
         "total_before_rounding": gross, "rounding_adjustment": total - gross, "rounding_rule": cfg.rounding_rule,
         "total": total, "tax_mode": "EXCLUSIVE", "tax_summary": list(tax_summary.values()),
         "food_total": sum((ln["line_total"] for ln in food_lines_), Decimal(0)),

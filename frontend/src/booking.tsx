@@ -20,6 +20,7 @@ type Line = {
   unit_amount: number
   line_total: number
   tax_amount: number
+  discount_amount?: number
 }
 export type Quote = {
   check_in: string
@@ -31,6 +32,9 @@ export type Quote = {
   occupancy: { standard_guest_count: number; extra_adults: number; extra_children: number }
   lines: Line[]
   subtotal: number
+  discount_total?: number
+  discount?: { source: string; code: string | null; name: string; amount: number; percent_of_stay: number } | null
+  stay_value_before_discount?: number
   tax_total: number
   total_before_rounding: number
   rounding_adjustment: number
@@ -132,12 +136,15 @@ export function QuoteView({ q }: { q: Quote }) {
           {q.lines.map((l, i) => (
             <tr key={i}>
               <td>{fmtDate(l.service_date)}</td><td>{l.description}</td>
-              <td className="num">{l.quantity}</td><td className="num">{inr(l.unit_amount)}</td>
+              <td className="num">{l.quantity}</td><td className="num">{inr(l.unit_amount)}{Number(l.discount_amount) > 0 ? <small> −{inr(l.discount_amount)}</small> : null}</td>
               <td className="num">{inr(l.line_total)}</td><td className="num">{inr(l.tax_amount)}</td>
             </tr>
           ))}
         </tbody>
         <tfoot>
+          {q.discount && (
+            <tr data-testid="q-discount"><td colSpan={4}>Discount: {q.discount.name}{q.discount.code ? ` (${q.discount.code})` : ''}, {Number(q.discount.percent_of_stay)}% of the stay; already taken off the room amounts above</td><td className="num">−{inr(q.discount.amount)}</td><td /></tr>
+          )}
           <tr><td colSpan={4}>Subtotal</td><td className="num" data-testid="q-subtotal">{inr(q.subtotal)}</td><td /></tr>
           {q.tax_summary.map((t) => (
             <tr key={`${t.tax_name}${t.rate}`}><td colSpan={4}>{t.tax_name} @ {Number(t.rate)}% (added to price)</td><td className="num">{inr(t.amount)}</td><td /></tr>

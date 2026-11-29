@@ -34,10 +34,10 @@ _next_day: dict[str, date] = {}
 
 
 def slot(R, room: str, weekend: bool | None = None, nights: int = 1) -> dict:
-    """A free stay for one room: each room walks forward through its own dates (weeks 60+), so date-change
+    """A free stay for one room: each room walks forward through its own dates (weeks 130+, after the shared slots of fresh()), so date-change
     tests never meet other tests' bookings. `weekend` picks a Friday/Saturday (True) or other night (False)."""
     from tests.booking_helpers import night
-    d = _next_day.get(room) or night(0, 60)
+    d = _next_day.get(room) or night(0, 130)
     while weekend is not None and (d.isoweekday() % 7 in (5, 6)) != weekend:
         d += timedelta(days=1)
     _next_day[room] = d + timedelta(days=nights + 1)
@@ -312,7 +312,7 @@ def test_db054_horizon_counted_from_booking_date(client, h, R, current_config):
     client.put(f"/api/admin/configuration/{current_config['id']}", headers=h["admin1"],
                json=editable(current_config, date_change_horizon_value=6, date_change_horizon_unit="MONTHS"))
     ref, _ = booked(client, R)
-    r = change(client, h, ref, slot(R, "R1", weekend=False))          # weeks 60+ are > 6 months away
+    r = change(client, h, ref, slot(R, "R1", weekend=False))          # weeks 130+ are > 6 months away
     assert r.status_code == 422 and "from the booking date" in r.text
 
 

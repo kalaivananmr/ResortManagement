@@ -172,3 +172,22 @@ a.btn-link { display: inline-block; background: var(--brand); color: #fff; paddi
 .phone-chat { flex: 1; overflow: auto; background: #efeae2; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .phone-input { padding: 8px; gap: 6px; background: #f0f2f5; }
 .phone-input input { flex: 1; }
+
+/* Phase 8: customer area (mobile first) */
+.head-link { color: #fff; font-weight: 600; text-decoration: underline; }
+.my-list { display: grid; gap: 12px; }
+.my-card { border: 1px solid #ddd8cc; border-radius: 10px; padding: 12px 14px; display: grid; gap: 6px; background: #fff; }
+.my-detail { margin-top: 8px; border-top: 1px solid #eee; padding-top: 8px; }
+.h2 { font-size: 1.25rem; margin: 0 0 8px; }
+fieldset.plain { border: 0; padding: 0; margin: 8px 0; }
+fieldset.plain legend { font-weight: 600; margin-bottom: 4px; }
+.banner.info { background: #e8f1fb; color: #1c4f86; }
+@media (max-width: 640px) {
+  .public-main { padding: 10px; }
+  .row { flex-wrap: wrap; }
+  label.row { flex-wrap: nowrap; align-items: flex-start; }
+  label.row input[type=checkbox] { flex: none; margin-top: 3px; }
+  .grid { grid-template-columns: 1fr !important; }
+  .quote-table { font-size: .8rem; }
+  table { display: block; overflow-x: auto; }
+}

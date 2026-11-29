@@ -15,6 +15,8 @@ export default function NewBooking() {
   const [guest, setGuest] = useState({ full_name: '', mobile: '', email: '', channel: 'VOICE' })
   const [read, setRead] = useState(false)
   const [link, setLink] = useState({ payment_option: 'ADVANCE', send_whatsapp: true, send_email: false, whatsapp_opt_in: false })
+  const [disc, setDisc] = useState({ manual_discount_percent: '', manual_discount_reason: '' })
+  const discBody = () => (disc.manual_discount_percent ? { manual_discount_percent: disc.manual_discount_percent, manual_discount_reason: disc.manual_discount_reason } : {})
   const enquiryId = new URLSearchParams(window.location.search).get('enquiry')
   useEffect(() => {
     if (!enquiryId) return
@@ -38,7 +40,7 @@ export default function NewBooking() {
     }
   }
   return (
-    <Page title="New phone / WhatsApp booking" subtitle="Uses the same availability and price list as the website. The booking is confirmed only after a verified payment (Phase 3).">
+    <Page title="New phone, WhatsApp or walk-in booking" subtitle="Uses the same availability and price list as the website. The booking is confirmed only after a verified payment (Phase 3).">
       {err && <div ref={errRef} className="banner bad" data-testid="staff-booking-error">{err}</div>}
       {held && (
         <div className="banner ok" data-testid="staff-hold-ok">
@@ -49,9 +51,15 @@ export default function NewBooking() {
       <div className="panel">
         <h2>Stay</h2>
         <StayForm value={stay} onChange={(s) => { setStay(s); setQuote(null) }} rooms={rooms} />
-        <button data-testid="staff-quote" style={{ marginTop: 12 }} onClick={() => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', stay)))}>
+        <button data-testid="staff-quote" style={{ marginTop: 12 }} onClick={() => run(async () => setQuote(await send<Quote>('POST', '/api/staff/quotes', { ...stay, ...discBody() })))}>
           Check availability and price
         </button>
+        <div className="row" style={{ marginTop: 10 }}>
+          <label className="field"><span className="lbl">Manual discount % (optional, D-34)</span>
+            <input data-testid="manual-pct" style={{ width: 120 }} value={disc.manual_discount_percent} onChange={(e) => { setDisc({ ...disc, manual_discount_percent: e.target.value }); setQuote(null) }} /></label>
+          <label className="field" style={{ flex: 1 }}><span className="lbl">Reason</span>
+            <input data-testid="manual-reason" value={disc.manual_discount_reason} onChange={(e) => { setDisc({ ...disc, manual_discount_reason: e.target.value }); setQuote(null) }} /></label>
+        </div>
       </div>
       {quote && <div className="panel"><QuoteView q={quote} /></div>}
       {quote?.available && (
@@ -66,9 +74,10 @@ export default function NewBooking() {
               <input data-testid="g-email" value={guest.email} onChange={(e) => setGuest({ ...guest, email: e.target.value })} /></label>
             <label className="field"><span className="lbl">Channel</span>
               <select data-testid="g-channel" value={guest.channel} onChange={(e) => setGuest({ ...guest, channel: e.target.value })}>
-                <option value="VOICE">Phone call</option><option value="WHATSAPP">WhatsApp (number verified by platform)</option>
+                <option value="VOICE">Phone call</option><option value="WHATSAPP">WhatsApp (number verified by platform)</option><option value="WALK_IN">Walk-in (pays at the desk)</option>
               </select></label>
           </div>
+          {guest.channel === 'WALK_IN' ? <p className="banner info" data-testid="walkin-note">Walk-in (D-39): no payment link. After holding the dates, record the cash or UPI payment on the booking; a second person verifies it and the booking is confirmed.</p> : <>
           <h3>Payment link (A6.5)</h3>
           <div className="row">
             <label className="row"><input type="radio" name="opt" checked={link.payment_option === 'ADVANCE'} onChange={() => setLink({ ...link, payment_option: 'ADVANCE' })} /> Advance {quote && inr(quote.payment_options.ADVANCE.pay_now)}</label>
@@ -77,7 +86,7 @@ export default function NewBooking() {
             <label className="row"><input type="checkbox" data-testid="link-whatsapp" checked={link.send_whatsapp} onChange={(e) => setLink({ ...link, send_whatsapp: e.target.checked })} /> WhatsApp</label>
             <label className="row"><input type="checkbox" data-testid="wa-opt-in" checked={link.whatsapp_opt_in} onChange={(e) => setLink({ ...link, whatsapp_opt_in: e.target.checked })} /> Guest agreed to WhatsApp updates</label>
             <label className="row"><input type="checkbox" data-testid="link-email" checked={link.send_email} onChange={(e) => setLink({ ...link, send_email: e.target.checked })} /> Email</label>
-          </div>
+          </div></>}
           <label className="row" style={{ margin: '14px 0' }}>
             <input type="checkbox" data-testid="terms-read" checked={read} onChange={(e) => setRead(e.target.checked)} />
             I have read the terms and house rules to the guest and the guest accepted them.
@@ -85,9 +94,9 @@ export default function NewBooking() {
           <button data-testid="staff-hold" disabled={!read}
             onClick={() => run(async () => setHeld(await api<Held>('/api/staff/bookings', {
               method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-              body: JSON.stringify({ ...stay, ...guest, ...link, email: guest.email || null, terms_read_to_guest: read, enquiry_id: enquiryId ? Number(enquiryId) : null }),
+              body: JSON.stringify({ ...stay, ...discBody(), ...guest, ...link, email: guest.email || null, terms_read_to_guest: read, enquiry_id: enquiryId ? Number(enquiryId) : null }),
             })))}>
-            Hold dates and send payment link
+            {guest.channel === 'WALK_IN' ? 'Hold dates (pay at the desk)' : 'Hold dates and send payment link'}
           </button>
         </div>
       )}

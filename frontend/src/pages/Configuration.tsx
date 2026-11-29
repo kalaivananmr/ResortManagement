@@ -79,6 +79,14 @@ const SECTIONS: { title: string; fields: F[] }[] = [
     ],
   },
   {
+    title: 'Privacy and discounts (D-38, D-34)',
+    fields: [
+      { key: 'personal_data_retention_years', label: 'Keep personal data for (years)', kind: 'int', help: 'Decided (D-38): years and months, e.g. 1 year 5 months. Empty = not set (nothing anonymised)' },
+      { key: 'personal_data_retention_months', label: '… and months (0 – 11)', kind: 'int' },
+      { key: 'manual_discount_max_percent', label: 'Staff manual discount: maximum %', kind: 'money', help: 'Decided (D-34): set by the admin. Empty = staff cannot give manual discounts' },
+    ],
+  },
+  {
     title: 'WhatsApp chatbot (D-35)',
     fields: [
       { key: 'staff_hours_start', label: 'Staff available from', kind: 'time', required: true, help: 'Decided (D-35): 10 AM' },

@@ -81,8 +81,9 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
                  "guests": booking.guest_count},
         "lines": [{"date": str(ln.service_date), "description": ln.description,
                    "sac": "996331" if ln.line_type == "FOOD" else SAC_ACCOMMODATION,
-                   "quantity": str(ln.quantity), "rate": str(ln.unit_amount), "amount": str(ln.line_total),
-                   "tax": str(ln.tax_amount)} for ln in lines],
+                   "quantity": str(ln.quantity), "rate": str(ln.unit_amount), "discount": str(ln.discount_amount or 0),
+                   "amount": str(ln.line_total), "tax": str(ln.tax_amount)} for ln in lines],
+        "discount_total": str(booking.discount_amount or 0),   # D-34: taxable values are after the discount
         "taxes": [{"tax_name": k[0], "rate": str(k[1]), "taxable": str(v["taxable"]), "amount": str(money(v["amount"]))}
                   for k, v in sorted(taxes.items())],
         "subtotal": str(booking.subtotal_amount), "tax_total": str(booking.tax_amount),

@@ -25,7 +25,7 @@ def web_hold(client, stay: dict, token: str | None = None) -> tuple[dict, str]:
     token = token or guest_token(client)[0]
     r = client.post("/api/holds", json={**stay, "full_name": "Pay Guest", "email": "pay.guest@example.com",
                                         "accept_terms": True}, headers={"X-Guest-Token": token})
-    assert r.status_code == 201, r.text
+    assert r.status_code == 201, (r.text, stay)
     return r.json(), token
 
 

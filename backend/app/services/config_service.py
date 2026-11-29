@@ -46,6 +46,8 @@ EDITABLE_FIELDS = [
     "food_late_change_allowed",
     # Phase 7 (D-35)
     "staff_hours_start", "staff_hours_end", "chatbot_enabled", "chatbot_unanswered_limit",
+    # Phase 8 (D-38 retention, D-34 manual discounts)
+    "personal_data_retention_years", "personal_data_retention_months", "manual_discount_max_percent",
 ]
 
 
@@ -116,6 +118,9 @@ class ConfigValues(BaseModel):
     staff_hours_end: time = time(18, 0)
     chatbot_enabled: bool = True
     chatbot_unanswered_limit: int = Field(default=2, ge=1, le=5)
+    personal_data_retention_years: int | None = Field(default=None, ge=0, le=20)
+    personal_data_retention_months: int | None = Field(default=None, ge=0, le=11)
+    manual_discount_max_percent: Decimal | None = Field(default=None, gt=0, le=100)
 
     @model_validator(mode="after")
     def _cross_field(self):
@@ -129,6 +134,11 @@ class ConfigValues(BaseModel):
                 raise ValueError(f"{part.replace('_', ' ').capitalize()} cannot exceed maximum total guests")
         if self.standard_guest_count and self.standard_guest_count > self.max_total_guests:
             raise ValueError("Whole-resort standard occupancy cannot exceed maximum total guests")
+        y, m = self.personal_data_retention_years, self.personal_data_retention_months
+        if (y is None) != (m is None):
+            raise ValueError("Set both the years and the months of the personal-data retention period (0 months is allowed)")
+        if y is not None and y * 12 + m == 0:
+            raise ValueError("The personal-data retention period must be at least 1 month")
         if self.staff_hours_end <= self.staff_hours_start:
             raise ValueError("Staff hours must end after they start")
         if self.free_child_max_age is not None and self.free_child_max_age > self.child_max_age:

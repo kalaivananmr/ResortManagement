@@ -36,6 +36,13 @@ PHASE2_TABLES = {
                                "received_at"},
     "reconciliation_runs": {"id", "resort_id", "settlement_date", "triggered_by_user_id", "fixed_count",
                             "open_count", "summary", "started_at", "finished_at"},
+    # Phase 8 (migration 0013): D-34 discounts, D-38 retention runs, backups (D-37), security events (DB-026)
+    "discount_rules": {"id", "resort_id", "code", "discount_type", "value", "valid_from", "valid_to", "max_uses",
+                       "is_active", "rule_name", "kind", "max_percent", "min_nights", "created_by_user_id",
+                       "created_at", "updated_at"},
+    "retention_runs": {"id", "resort_id", "cutoff_date", "customers_anonymised", "ran_at"},
+    "backup_runs": {"id", "kind", "started_at", "finished_at", "succeeded", "details"},
+    "security_events": {"id", "event_type", "source", "details", "created_at"},
     # Phase 5 (migration 0010)
     "guest_id_documents": {"id", "booking_guest_id", "content_type", "encrypted_content", "size_bytes",
                            "uploaded_by_user_id", "uploaded_at", "delete_after", "purged_at"},
@@ -44,8 +51,10 @@ PHASE2_TABLES = {
 }
 PHASE2_COLUMNS = {
     "inventory_allocations": {"client_ip", "device_id"},
-    "bookings": {"whole_resort", "rounding_adjustment", "price_list_as_of", "customer_mobile_verified"},
-    "booking_price_lines": {"room_id", "tax_detail", "amendment_id"},
+    "bookings": {"whole_resort", "rounding_adjustment", "price_list_as_of", "customer_mobile_verified",
+                 "discount_rule_id", "discount_code", "manual_discount_percent", "manual_discount_reason",
+                 "discount_by_user_id"},
+    "booking_price_lines": {"room_id", "tax_detail", "amendment_id", "discount_amount"},
     "enquiries": {"booking_id", "request_type", "adults", "child_ages", "room_ids", "whole_resort",
                   "food_requirements", "availability_result", "quoted_total", "quoted_at", "follow_up_at", "remarks"},
     "pricing_rules": {"room_id"},
@@ -56,7 +65,9 @@ PHASE2_COLUMNS = {
                              "service_charges_taxable", "early_checkin_charge", "late_checkout_charge",
                              "security_deposit_amount", "id_copy_retention_days", "late_arrival_alert_hours",
                              "food_late_change_allowed", "staff_hours_start", "staff_hours_end",
-                             "chatbot_enabled", "chatbot_unanswered_limit"},
+                             "chatbot_enabled", "chatbot_unanswered_limit", "personal_data_retention_years",
+                             "personal_data_retention_months", "manual_discount_max_percent"},
+    "data_subject_requests": {"channel", "details", "due_at", "recorded_by_user_id"},
     "booking_food_selections": {"updated_at", "updated_by_user_id"},
     "whatsapp_conversations": {"bot_context", "assigned_user_id", "handover_at", "closed_at", "updated_at"},
     "whatsapp_messages": {"sender", "sent_by_user_id", "notification_id", "status_updated_at"},
@@ -85,7 +96,7 @@ def test_schema_matches_consolidated_spec(runtime_tx):
     assert set(actual) == set(expected), f"table mismatch: {set(actual) ^ set(expected)}"
     for t, cols in expected.items():
         assert actual[t] == cols, f"{t}: {actual[t] ^ cols}"
-    assert len(actual) == 54
+    assert len(actual) == 58
 
 
 def test_api_connects_as_non_owner_runtime_role(runtime_tx):

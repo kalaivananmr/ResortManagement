@@ -1,7 +1,7 @@
 # Lakshmi Resort – Booking Management System
 
 Implementation of *Resort Booking Management System Development Specification v2.0*.
-**Current state: Phase 7 (WhatsApp and notifications) complete.** Reports for Phases 1-7 are in `reports/`. Business decisions: `docs/decisions.md`.
+**Current state: all 8 phases built.** Reports for Phases 1-8 are in `reports/`. Business decisions: `docs/decisions.md`.
 
 ## Layout
 | Folder | Contents |
@@ -41,3 +41,7 @@ cd ..\e2e && npm install && npx playwright test
 * Backend tests run on their own database (`resort_test`, recreated each run) with background jobs off; each test has a 2-minute limit and a lock dump is written to `reports/lock-dump-<test>.txt` if one stalls. PostgreSQL logs lock waits over 1 s.
 * Food (Phase 6): the administrator keeps the menu under Administration > Food menu (up to nine options per meal, arrival/departure-day switches, dated prices). The kitchen meal sheet is in the staff menu next to Reports. Seeded menu and prices are sample data from spec A8.1.
 * WhatsApp (Phase 7): until the resort's Meta account is connected (`WHATSAPP_PROVIDER=meta`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`), the **WhatsApp simulator** at http://localhost:5180/wa-sim plays the guest's phone (signed Meta-format webhooks to `/api/webhooks/whatsapp`). Staff use the WhatsApp inbox; the administrator edits approved answers and message wording under Administration > Chatbot & messages. WhatsApp messages about bookings need the guest's opt-in; otherwise email is used.
+* Customer area (Phase 8): http://localhost:5180/my (OTP sign-in; installable on phones). Administration adds Discounts, Privacy & retention and System health.
+* Backups (D-37): the database archives WAL to the `dbbackups` volume (at least every 5 minutes). Run `infra/backup/base_backup.sh` daily and `infra/backup/restore_test.sh` at least every quarter; results appear on System health. In production keep the backup volume off-site.
+* Load test: `backend/.venv/Scripts/python backend/scripts/load_test.py` (50 users; results in `reports/load-test.json`). Start the API with `API_WORKERS=4` for production-like numbers; with the payment simulator the API defaults to one worker (the simulator keeps test orders in memory).
+* Per-IP limits use `X-Forwarded-For` only when `TRUST_FORWARDED_FOR=true` (set it only behind the resort's own reverse proxy).

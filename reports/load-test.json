@@ -1,0 +1,30 @@
+{
+  "run_at": "2026-11-29T07:19:46.183271+00:00",
+  "passed": true,
+  "browse": {
+    "users": 50,
+    "requests": 2000,
+    "seconds": 22.7,
+    "requests_per_second": 88.0,
+    "errors": 0,
+    "availability_ms": {
+      "median": 236.6,
+      "p95": 450.8,
+      "max": 764.2
+    },
+    "quote_ms": {
+      "median": 410.1,
+      "p95": 723.7,
+      "max": 1140.7
+    }
+  },
+  "race": {
+    "guests": 50,
+    "succeeded": 1,
+    "refused_409": 49,
+    "other": [],
+    "bookings_created": 1,
+    "slowest_ms": 1250.4
+  },
+  "note": "Docker stack on one Windows workstation (API with one worker process, PostgreSQL 16)."
+}

@@ -42,7 +42,7 @@ function PublicShell({ children }: { children: React.ReactNode }) {
     <div className="public">
       <header className="public-head">
         <div className="brand-lg">Lakshmi Resort</div>
-        <div className="subtitle" style={{ margin: 0, color: '#d9ebe7' }}>Book a room, or the whole resort</div>
+        <div className="row" style={{ justifyContent: 'space-between' }}><span className="subtitle" style={{ margin: 0, color: '#d9ebe7' }}>Book a room, or the whole resort</span><a href="/my" className="head-link" data-testid="my-link">My bookings</a></div>
       </header>
       <main className="public-main">{children}</main>
     </div>
@@ -53,6 +53,8 @@ function BookingFlow() {
   const rooms = useRooms()
   const [stay, setStay] = useState<Stay>(() => stayFromLink(defaultStay()))
   const [waOptIn, setWaOptIn] = useState(false)
+  const [marketing, setMarketing] = useState(false)
+  const [promo, setPromo] = useState('')
   const [quote, setQuote] = useState<Quote | null>(null)
   const [food, setFood] = useState<FoodSel[]>([])
   const [err, setErr] = useState('')
@@ -84,7 +86,7 @@ function BookingFlow() {
       setErr(d?.errors?.length ? d.errors.join(' · ') : ae.message)
     }
   }
-  const getQuote = () => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', { ...stay, food })))
+  const getQuote = () => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', { ...stay, food, promo_code: promo.trim() || null })))
   const requestOtp = () => run(async () => setOtpInfo(await send('POST', '/api/auth/otp/request', { mobile })))
   const verifyOtp = () =>
     run(async () => {
@@ -97,7 +99,7 @@ function BookingFlow() {
       const r = await api<Held>('/api/holds', {
         method: 'POST',
         headers: { 'X-Guest-Token': token!, 'Idempotency-Key': crypto.randomUUID() },
-        body: JSON.stringify({ ...stay, food, whatsapp_opt_in: waOptIn, full_name: name, accept_terms: accept }),
+        body: JSON.stringify({ ...stay, food, promo_code: promo.trim() || null, whatsapp_opt_in: waOptIn, marketing_opt_in: marketing, full_name: name, accept_terms: accept }),
       })
       setHeld(r)
     })
@@ -106,7 +108,7 @@ function BookingFlow() {
     <div className="public">
       <header className="public-head">
         <div className="brand-lg">Lakshmi Resort</div>
-        <div className="subtitle" style={{ margin: 0, color: '#d9ebe7' }}>Book a room, or the whole resort</div>
+        <div className="row" style={{ justifyContent: 'space-between' }}><span className="subtitle" style={{ margin: 0, color: '#d9ebe7' }}>Book a room, or the whole resort</span><a href="/my" className="head-link" data-testid="my-link">My bookings</a></div>
       </header>
       <main className="public-main">
         {err && <div ref={errRef} className="banner bad" data-testid="booking-error">{err}</div>}
@@ -136,7 +138,11 @@ function BookingFlow() {
                 <MealPicker checkIn={stay.check_in} checkOut={stay.check_out} guests={stay.adults + stay.child_ages.length} value={food}
                   onChange={(f) => { setFood(f); setQuote(null) }} />
               </details>
-              <button data-testid="get-quote" onClick={getQuote} style={{ marginTop: 12 }}>See price</button>
+              <div className="row" style={{ marginTop: 12 }}>
+                <label className="field"><span className="lbl">Promo code (optional)</span>
+                  <input data-testid="promo-code" value={promo} autoComplete="off" onChange={(e) => { setPromo(e.target.value.toUpperCase()); setQuote(null) }} /></label>
+                <button data-testid="get-quote" onClick={getQuote} style={{ marginTop: 18 }}>See price</button>
+              </div>
             </section>
             {quote && (
               <section className="panel">
@@ -193,6 +199,10 @@ function BookingFlow() {
                 <label className="row" style={{ margin: '0 0 12px' }}>
                   <input type="checkbox" data-testid="wa-opt-in" checked={waOptIn} onChange={(e) => setWaOptIn(e.target.checked)} />
                   Send me booking updates on WhatsApp (optional; reply STOP to end them).
+                </label>
+                <label className="row" style={{ margin: '0 0 12px' }}>
+                  <input type="checkbox" data-testid="marketing-opt-in" checked={marketing} onChange={(e) => setMarketing(e.target.checked)} />
+                  Send me offers and news (optional; separate from this booking).
                 </label>
                 <button data-testid="hold-dates" disabled={!accept || name.trim().length < 2} onClick={createHold}>
                   Hold these dates

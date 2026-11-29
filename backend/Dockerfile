@@ -9,4 +9,7 @@ RUN useradd --create-home appuser
 USER appuser
 EXPOSE 8010
 # Migrations and seed use MIGRATION_DATABASE_URL; the API uses the runtime role (DATABASE_URL).
-CMD ["sh", "-c", "alembic upgrade head && python -m app.seed && uvicorn app.main:app --host 0.0.0.0 --port 8010"]
+# B11: several worker processes; background jobs are safe to run in each (SKIP LOCKED, dedupe keys).
+# Default: 4 workers with the real gateway; 1 with the Razorpay SIMULATOR, which keeps its test orders in memory.
+# API_WORKERS overrides both (the load test runs with API_WORKERS=4).
+CMD ["sh", "-c", "alembic upgrade head && python -m app.seed && W=${API_WORKERS:-$([ \"$PAYMENT_GATEWAY\" = razorpay ] && echo 4 || echo 1)} && exec uvicorn app.main:app --host 0.0.0.0 --port 8010 --workers $W"]

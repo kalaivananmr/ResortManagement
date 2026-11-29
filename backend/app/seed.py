@@ -30,10 +30,11 @@ EMPLOYEE_PERMS = ["occupancy.check", "terms.accept", "booking.create_on_behalf",
                   "booking.amend", "booking.cancel_on_behalf", "booking.resort_cancel", "booking.check_in_out",
                   "date_block.manage", "payment_link.manage", "payment.record_offline",
                   "payment.verify_offline", "refund.process",
-                  "enquiry.manage", "reports.view"]
+                  "enquiry.manage", "reports.view", "discount.manual"]
 ADMIN_ONLY = ["booking.change_dates", "config.manage", "terms.manage", "users.manage", "audit.view",
               "refund.approve",   # D-29 (decided): every refund needs Administrator approval
-              "food.override_deadline"]   # item 7: late food changes are approved by an Administrator
+              "food.override_deadline",   # item 7: late food changes are approved by an Administrator
+              "privacy.manage", "discount.manage", "system.health"]   # Phase 8
 
 ROLE_PERMS = {
     "GUEST": GUEST_PERMS,
@@ -84,6 +85,8 @@ CONFIG_V1 = dict(
     food_late_change_allowed=True,                                                     # item 7 (admin-set)
     staff_hours_start=time(10, 0), staff_hours_end=time(18, 0),                        # D-35 (decided)
     chatbot_enabled=True, chatbot_unanswered_limit=2,                                  # TEST DATA
+    personal_data_retention_years=1, personal_data_retention_months=5,                 # D-38: TEST DATA (1 y 5 m)
+    manual_discount_max_percent=Decimal("10"),                                         # D-34: TEST DATA
     # standard_guest_count NULL = sum of the rooms' standard counts.
 )
 
@@ -169,9 +172,10 @@ def _main(reset: bool) -> None:
         seed_phase3(c, rid)
         seed_phase6(c, rid)
         seed_phase7(c, rid)
+        seed_phase8(c, rid)
         c.execute(text("INSERT INTO audit_logs (resort_id, entity_name, entity_id, action, after_data) "
                        "VALUES (:r, 'system', 'seed', 'SEED', CAST(:a AS jsonb))"),
-                  {"r": rid, "a": '{"note": "Phase 1-7 seed data loaded", "reset": %s}' % str(reset).lower()})
+                  {"r": rid, "a": '{"note": "Phase 1-8 seed data loaded", "reset": %s}' % str(reset).lower()})
     print(f"Seed complete for resort {settings.resort_code} (reset={reset})")
 
 
@@ -288,6 +292,25 @@ def seed_phase7(c, rid: int) -> None:
     for n, (topic, kw, answer) in enumerate(ARTICLES, start=1):
         c.execute(text("INSERT INTO chatbot_knowledge_articles (resort_id, topic, keywords, approved_answer, sort_order) "
                        "VALUES (:r, :t, :k, :a, :n)"), {"r": rid, "t": topic, "k": kw, "a": answer, "n": n * 10})
+
+
+
+# ---- Phase 8 TEST DATA: discounts (D-34: a maximum percentage per discount, set by the administrator) ----
+DISCOUNTS = [  # name, kind, code, type, value, max %, min nights, active
+    ("Welcome offer", "PROMO_CODE", "WELCOME10", "PERCENT", "10", "10", None, True),
+    ("Flat 500 off", "PROMO_CODE", "FLAT500", "FIXED", "500", "15", 2, True),
+    ("Long stay (5+ nights)", "AUTOMATIC", None, "PERCENT", "8", "8", 5, False),     # off until switched on
+]
+
+
+def seed_phase8(c, rid: int) -> None:
+    if c.execute(text("SELECT 1 FROM discount_rules WHERE resort_id = :r"), {"r": rid}).first():
+        return
+    for name, kind, code, typ, val, cap, mn, active in DISCOUNTS:
+        c.execute(text("INSERT INTO discount_rules (resort_id, rule_name, kind, code, discount_type, value, max_percent, "
+                       "min_nights, valid_from, is_active) VALUES (:r, :n, :k, :c, :t, :v, :cap, :mn, :f, :a)"),
+                  {"r": rid, "n": name, "k": kind, "c": code, "t": typ, "v": Decimal(val), "cap": Decimal(cap),
+                   "mn": mn, "f": PRICE_FROM, "a": active})
 
 
 def seed_phase2(c, rid: int) -> None:

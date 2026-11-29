@@ -99,6 +99,9 @@ async def razorpay_webhook(request: Request, x_razorpay_signature: str | None = 
 
 
 def _process_webhook(body: bytes, signature: str | None, event_id: str | None) -> dict:
+    if not gw.verify_webhook(body, signature):
+        from app.services.health import record_security_event
+        record_security_event("WEBHOOK_SIGNATURE_REJECTED", "razorpay", {"event_id": event_id, "bytes": len(body)})
     with SessionLocal() as db:
         try:
             out = payments.handle_webhook(db, get_resort(db), body, signature, event_id)

@@ -76,3 +76,8 @@ The business answer is given as written; "Interpretation" is how it will be buil
 - Phase 5 (operations) built 29 Nov 2026 with D-20, D-21, D-22 and D-23.
 - Phase 6 (food) built 29 Nov 2026 with items 5, 6 and 7 and D-31, D-32 and D-33: per-person prices (fixed package and complimentary also possible); deadline = check-in time minus the set hours; after it, only an Administrator may change meals, with a reason, and only while "allow late meal changes" is on; a date change removes the meals of the old dates. Food GST is CGST 2.5% + SGST 2.5% (SAC 996331): **confirmed 29 Nov 2026**.
 - Phase 7 (WhatsApp and notifications) built 29 Nov 2026 with item 11, D-30, D-35, D-36 and D-41: rule-based chatbot (prices only from the engines, approved answers, never cancels or promises exceptions), handover to staff with the reason, staff hours 10:00-18:00 as settings, opt-in before booking messages by WhatsApp (otherwise email), editable templates, reminders. The resort's Meta account is not connected yet: a simulator is used.
+
+## Answer of 29 Nov 2026 (fourth round)
+
+- D-38 (personal-data retention): **configurable by the administrator as a number of years and months** (for example 1 year 5 months). Built in Phase 8.
+- Phase 8 built 29 Nov 2026 with D-13, D-14, D-34, D-37, D-38 (retention in years and months; test value 1 year 5 months) and D-39. Still open: response-time and availability targets (rest of D-37). Needs legal advice: invoices and audit records keep names after anonymisation (tax law / audit integrity), reporting of foreign nationals (A5.9), data-breach procedure (A20).

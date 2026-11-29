@@ -318,9 +318,14 @@ def test_a12_4_reminders_are_sent_once(client, R):
         "(SELECT id FROM resort_app.bookings WHERE booking_reference = :r)", r=ref)
     sql("UPDATE resort_app.bookings SET check_in = CURRENT_DATE + 1, check_out = CURRENT_DATE + 2 "
         "WHERE booking_reference = :r", r=ref)
+    # The food deadline for a stay starting tomorrow is noon today (24 h before the 12:00 check-in); run the job as
+    # at 11:00 today so the test does not depend on the time of day it runs.
+    from datetime import datetime, time as dtime
+    from zoneinfo import ZoneInfo
+    at = datetime.combine(datetime.now(ZoneInfo("Asia/Kolkata")).date(), dtime(11, 0), ZoneInfo("Asia/Kolkata"))
     for _ in range(2):
         with SessionLocal() as db:
-            reminders.run(db, get_resort(db))
+            reminders.run(db, get_resort(db), now=at)
             db.commit()
     rows = _rows(ref, "PRE_ARRIVAL")
     assert len([r for r in rows if r.channel == "WHATSAPP"]) == 1

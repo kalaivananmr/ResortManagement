@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     razorpay_webhook_secret: str = "dev-only-razorpay-webhook-secret"
     public_api_url: str = "http://localhost:8010"   # used in links the guest's browser opens
     public_web_url: str = "http://localhost:5180"
+    # Phase 8 hardening: per-IP limits (A5.10) use X-Forwarded-For only behind a trusted reverse proxy;
+    # otherwise anyone could bypass them by sending a made-up header.
+    trust_forwarded_for: bool = False
     email_provider: str = "dummy"           # email service not chosen yet
     # WhatsApp (item 11 decided: Meta WhatsApp Cloud API, number owned by the resort). Until the resort's
     # Meta Business account is set up, the SIMULATOR is used: nothing leaves the server; a simulator page

@@ -1,4 +1,4 @@
-# Lakshmi Resort Booking Management System - Phases 1-5 (Foundation, Booking engine, Payments, Cancellation, Operations)
+# Lakshmi Resort Booking Management System - Phases 1-8
 # Infra:   docker compose up -d db keycloak
 # Full:    docker compose --profile app up -d --build
 name: lakshmi-resort
@@ -7,14 +7,19 @@ services:
   db:
     image: postgres:16-alpine
     # Diagnostics: log any lock wait longer than 1 s (with both queries) and statements over 5 s.
+    # D-37 (RPO 30 min): WAL archiving to the backup volume, a segment at least every 5 minutes (archive_timeout);
+    # daily base backups and restore tests: infra/backup/*.sh. In production the backup volume must be off-site.
+    entrypoint: ["sh", "-c", "mkdir -p /backups/wal /backups/base && chown -R postgres:postgres /backups && exec docker-entrypoint.sh \"$$@\"", "--"]
     command: ["postgres", "-c", "log_lock_waits=on", "-c", "deadlock_timeout=1s",
-              "-c", "log_min_duration_statement=5000"]
+              "-c", "log_min_duration_statement=5000",
+              "-c", "wal_level=replica", "-c", "archive_mode=on", "-c", "archive_timeout=300",
+              "-c", "archive_command=test ! -f /backups/wal/%f && cp %p /backups/wal/%f"]
     environment:
       POSTGRES_DB: resort
       POSTGRES_USER: resort_migrator          # migration role (owns schema objects)
       POSTGRES_PASSWORD: ${MIGRATOR_DB_PASSWORD:-migrator_dev_pw}
     ports: ["55433:5432"]
-    volumes: [dbdata:/var/lib/postgresql/data]
+    volumes: [dbdata:/var/lib/postgresql/data, dbbackups:/backups]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U resort_migrator -d resort"]
       interval: 5s
@@ -54,6 +59,7 @@ services:
       ID_COPY_KEY: ${ID_COPY_KEY:-ZGV2LW9ubHktaWQtY29weS1rZXktY2hhbmdlLW1lITE=}   # dev only: photo-ID copies (D-20)
       PUBLIC_API_URL: http://localhost:8010
       PUBLIC_WEB_URL: http://localhost:5180
+      API_WORKERS: ${API_WORKERS:-}           # empty = 4 with Razorpay, 1 with the simulator
     ports: ["8010:8010"]
     depends_on:
       db: { condition: service_healthy }
@@ -70,3 +76,4 @@ services:
 
 volumes:
   dbdata:
+  dbbackups:

@@ -227,7 +227,8 @@ export function Enquiries() {
 }
 
 type ReportList = { code: string; title: string; allowed: boolean }[]
-type Report = { title: string; columns: string[]; rows: (string | number | null)[][]; totals?: { taxable: number; tax: number; total: number; by_rate: { tax_name: string; rate: number; taxable: number; tax: number }[] } }
+type Report = { title: string; columns: string[]; rows: (string | number | null)[][]; totals?: Record<string, unknown> & { taxable?: number; tax?: number; total?: number; by_rate?: { tax_name: string; rate: number; taxable: number; tax: number }[] } }
+const totalsText = (t: Record<string, unknown>) => Object.entries(t).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${Array.isArray(v) ? v.map((x) => Object.values(x as object).join(' ')).join(', ') || '—' : String(v)}`).join(' · ')
 
 export function Reports() {
   const list = useApi<ReportList>('/api/reports')
@@ -259,7 +260,9 @@ export function Reports() {
           <table data-testid="rep-table"><thead><tr>{rep.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
             <tbody>{rep.rows.map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j}>{v === null ? '' : String(v)}</td>)}</tr>)}</tbody></table>
           {rep.rows.length === 0 && <p className="subtitle">No rows for these dates.</p>}
-          {rep.totals && <p data-testid="rep-totals"><strong>Totals:</strong> taxable {inr(rep.totals.taxable)}, tax {inr(rep.totals.tax)}, total {inr(rep.totals.total)}. {rep.totals.by_rate.map((b) => `${b.tax_name} @ ${Number(b.rate)}%: ${inr(b.tax)} on ${inr(b.taxable)}`).join('; ')}</p>}
+          {rep.totals && (rep.totals.by_rate
+            ? <p data-testid="rep-totals"><strong>Totals:</strong> taxable {inr(rep.totals.taxable)}, tax {inr(rep.totals.tax)}, total {inr(rep.totals.total)}. {rep.totals.by_rate.map((b) => `${b.tax_name} @ ${Number(b.rate)}%: ${inr(b.tax)} on ${inr(b.taxable)}`).join('; ')}</p>
+            : <p data-testid="rep-totals"><strong>Totals:</strong> {totalsText(rep.totals)}</p>)}
         </div>
       )}
     </Page>

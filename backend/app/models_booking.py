@@ -102,6 +102,11 @@ class Booking(Base):
     created_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("resort_app.users.id"))
     subtotal_amount: Mapped[Decimal | None]
     discount_amount: Mapped[Decimal]
+    discount_rule_id: Mapped[int | None] = mapped_column(default=None)
+    discount_code: Mapped[str | None] = mapped_column(default=None)
+    manual_discount_percent: Mapped[Decimal | None] = mapped_column(default=None)
+    manual_discount_reason: Mapped[str | None] = mapped_column(default=None)
+    discount_by_user_id: Mapped[int | None] = mapped_column(default=None)
     tax_amount: Mapped[Decimal | None]
     total_amount: Mapped[Decimal | None]
     non_refundable_amount: Mapped[Decimal | None]
@@ -169,6 +174,7 @@ class BookingPriceLine(Base):
     room_id: Mapped[int | None]
     tax_detail: Mapped[list | None] = mapped_column(JSONB)
     amendment_id: Mapped[int | None]
+    discount_amount: Mapped[Decimal] = mapped_column(default=Decimal(0))   # D-34: reduction on this line
 
 
 class BookingTermsAcceptance(Base):

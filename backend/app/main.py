@@ -11,7 +11,9 @@ from sqlalchemy import text
 from app.config import settings
 from app.db import SessionLocal, engine
 from app.routers import (admin, admin_pricing, booking, changes, common, finance, food_api, operations_api, whatsapp_api,
+                         phase8_api,
                          payments_api, staff)
+from app.services import health as health_service
 from app.services.audit import correlation_id_var
 from app.services import messaging, payments
 from app.services.inventory import expire_holds
@@ -50,6 +52,8 @@ def run_hourly_once() -> None:
         resort = get_resort(db)
         from app.services import reminders
         reminders.run(db, resort)                # A12.4 reminders (deduplicated)
+        from app.services import privacy
+        privacy.daily_retention(db, resort)      # D-38: anonymise once a day
         day = resort_today(db, resort.id) - timedelta(days=1)
         if not db.execute(sa_text("SELECT 1 FROM resort_app.reconciliation_runs WHERE settlement_date = :d"),
                           {"d": day}).first():
@@ -80,7 +84,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Lakshmi Resort Booking Management API",
-    version="0.7.0-phase7",
+    version="0.8.0-phase8",
     description="Phases 1-6 (Foundation, Booking engine, Payments, Cancellation & date change, Operations, Food) of the Resort Booking Management System, spec v2.0.",
     lifespan=lifespan,
 )
@@ -100,9 +104,20 @@ async def correlation_id(request: Request, call_next):
     token = correlation_id_var.set(cid)
     try:
         response = await call_next(request)
+    except Exception:
+        health_service.note_server_error()
+        raise
     finally:
         correlation_id_var.reset(token)
+    if response.status_code >= 500:
+        health_service.note_server_error()
     response.headers["X-Correlation-Id"] = cid
+    # A19: protection against common web attacks (the API serves JSON; the test checkout page needs no framing)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
@@ -134,3 +149,6 @@ app.include_router(whatsapp_api.public)
 app.include_router(whatsapp_api.staff)
 app.include_router(whatsapp_api.admin)
 app.include_router(whatsapp_api.sim)
+app.include_router(phase8_api.my)
+app.include_router(phase8_api.admin)
+app.include_router(phase8_api.staff)

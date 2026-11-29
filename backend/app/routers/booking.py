@@ -22,8 +22,10 @@ router = APIRouter(prefix="/api", tags=["booking (customer)"])
 
 
 def client_ip(request: Request) -> str | None:
-    fwd = request.headers.get("X-Forwarded-For")
-    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else None)
+    """The caller's address for the per-IP limits. X-Forwarded-For is trusted only behind our own proxy."""
+    from app.config import settings
+    fwd = request.headers.get("X-Forwarded-For") if settings.trust_forwarded_for else None
+    return fwd.split(",")[-1].strip() if fwd else (request.client.host if request.client else None)
 
 
 class StayIn(BaseModel):
@@ -35,6 +37,7 @@ class StayIn(BaseModel):
     adults: int = Field(ge=0, le=100)
     child_ages: list[int] = Field(default_factory=list, max_length=50)
     food: list[FoodIn] = Field(default_factory=list, max_length=200)    # meal choices (A8.3)
+    promo_code: str | None = Field(default=None, max_length=40)        # D-34
 
     def to_request(self) -> StayRequest:
         for a in self.child_ages:
@@ -42,7 +45,7 @@ class StayIn(BaseModel):
                 raise HTTPException(422, "Child ages must be between 0 and 17")
         return StayRequest(check_in=self.check_in, check_out=self.check_out, adults=self.adults,
                            child_ages=self.child_ages, room_ids=self.room_ids, whole_resort=self.whole_resort,
-                           food=self.food)
+                           food=self.food, promo_code=self.promo_code)
 
 
 class OtpRequestIn(BaseModel):
@@ -106,6 +109,7 @@ class HoldIn(StayIn):
     accept_terms: bool = False
     channel: str = Field(default="WEB", pattern="^(WEB|MOBILE)$")
     whatsapp_opt_in: bool = False      # A12.3: "Send me booking updates on WhatsApp" (not pre-ticked)
+    marketing_opt_in: bool = False     # A20: marketing consent, separate from the booking (not pre-ticked)
 
 
 @router.post("/holds", status_code=201)
@@ -125,6 +129,9 @@ def create_hold(body: HoldIn, request: Request, db: Session = Depends(get_db),
     if body.whatsapp_opt_in:
         from app.services import messaging
         messaging.record_consent(db, cust.id, True, body.channel)
+    if body.marketing_opt_in:
+        from app.services import privacy
+        privacy.set_consents(db, cust.id, None, True, body.channel)
     return holds.booking_view(db, b, staff=False)
 
 

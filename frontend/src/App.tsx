@@ -21,6 +21,7 @@ import { PoliciesPage, RequestsPage } from './pages/Changes'
 import { CheckIn, Enquiries, FrontDesk, Reports } from './pages/Operations'
 import { FoodAdmin, KitchenSheet } from './pages/Food'
 import { ChatbotAdmin, WhatsAppInbox, WhatsAppSimulator } from './pages/WhatsApp'
+import { DiscountsAdmin, MyBookings, PrivacyAdmin, SystemHealth } from './pages/Phase8'
 import { DocumentPrint, OfflineQueue, PaymentLinks, ReceiptView, Reconciliation, RefundApprovals } from './pages/StaffPayments'
 
 function Callback() {
@@ -73,9 +74,10 @@ export default function App() {
   // Public guest booking page only; staff pages such as /bookings must not match.
   const isPublic = window.location.pathname === '/book' || window.location.pathname === '/book/'
   const isSim = window.location.pathname === '/wa-sim'
+  const isMy = window.location.pathname === '/my' || window.location.pathname === '/my/'
 
   useEffect(() => {
-    if (isCallback || isPublic || isSim) return
+    if (isCallback || isPublic || isSim || isMy) return
     currentUser().then(async (u) => {
       if (!u) return setState('anon')
       try {
@@ -90,10 +92,11 @@ export default function App() {
         setState('error')
       }
     })
-  }, [isCallback, isPublic, isSim])
+  }, [isCallback, isPublic, isSim, isMy])
 
   if (isPublic) return <PublicBooking />
   if (isSim) return <WhatsAppSimulator />
+  if (isMy) return <MyBookings />
   if (isCallback) return <Routes><Route path="/callback" element={<Callback />} /></Routes>
   if (state === 'loading') return <div className="center-screen"><div className="login-card">Loading…</div></div>
   if (state === 'anon') return <Login />
@@ -105,7 +108,7 @@ export default function App() {
       <div className="shell">
         <nav className="sidebar">
           <div className="brand">
-            Lakshmi Resort<small>Booking Management · Phase 7</small>
+            Lakshmi Resort<small>Booking Management · Phase 8</small>
           </div>
           <NavLink to="/" end>Dashboard</NavLink>
           <NavLink to="/house-rules">House rules</NavLink>
@@ -136,6 +139,9 @@ export default function App() {
               <NavLink to="/admin/pricing">Rooms &amp; pricing</NavLink>
               <NavLink to="/admin/food">Food menu</NavLink>
               <NavLink to="/admin/chatbot">Chatbot &amp; messages</NavLink>
+              <NavLink to="/admin/discounts">Discounts</NavLink>
+              <NavLink to="/admin/privacy">Privacy &amp; retention</NavLink>
+              <NavLink to="/admin/health">System health</NavLink>
               <NavLink to="/admin/cancellation-policy">Cancellation policy</NavLink>
               <NavLink to="/admin/terms">Terms &amp; house rules</NavLink>
               <NavLink to="/admin/access">Users, roles &amp; permissions</NavLink>
@@ -181,6 +187,9 @@ export default function App() {
             <Route path="/admin/food" element={<FoodAdmin />} />
             <Route path="/whatsapp" element={<WhatsAppInbox />} />
             <Route path="/admin/chatbot" element={<ChatbotAdmin />} />
+            <Route path="/admin/discounts" element={<DiscountsAdmin />} />
+            <Route path="/admin/privacy" element={<PrivacyAdmin />} />
+            <Route path="/admin/health" element={<SystemHealth />} />
             <Route path="/payment-links" element={<PaymentLinks />} />
             <Route path="/offline-payments" element={<OfflineQueue />} />
             <Route path="/reconciliation" element={<Reconciliation />} />

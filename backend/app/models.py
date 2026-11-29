@@ -99,6 +99,9 @@ class ResortConfiguration(Base):
     staff_hours_end: Mapped[time]
     chatbot_enabled: Mapped[bool]
     chatbot_unanswered_limit: Mapped[int]
+    personal_data_retention_years: Mapped[int | None]
+    personal_data_retention_months: Mapped[int | None]
+    manual_discount_max_percent: Mapped[Decimal | None]
 
 
 class User(Base):

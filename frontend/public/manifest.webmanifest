@@ -1,0 +1,14 @@
+{
+  "name": "Lakshmi Resort",
+  "short_name": "Lakshmi Resort",
+  "description": "Book a room or the whole resort, pay, and manage your bookings.",
+  "start_url": "/my",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f4ee",
+  "theme_color": "#1d5c55",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

@@ -16,7 +16,7 @@ from app.models_payments import Invoice, Payment, PaymentLink
 from app.routers.booking import StayIn
 from app.services import config_service, holds, inventory, invoices, operations, payments, terms_service
 from app.services.otp import normalise_mobile
-from app.services.pricing import active_rooms
+from app.services.pricing import active_rooms, build_quote
 
 router = APIRouter(prefix="/api/staff", tags=["staff"], dependencies=[Depends(require_employee)])
 
@@ -71,11 +71,42 @@ def availability(start: date, days: int = Query(14, ge=1, le=62), db: Session = 
     return inventory.calendar(db, get_resort(db), start, days, detail=True)
 
 
-class StaffHoldIn(StayIn):
+class StaffStayIn(StayIn):
+    """A staff quote may include a manual discount (D-34), up to the administrator's maximum."""
+    manual_discount_percent: Decimal | None = Field(default=None, gt=0, le=100)
+    manual_discount_reason: str | None = Field(default=None, max_length=300)
+
+    def to_request(self):
+        req = super().to_request()
+        req.manual_discount_percent, req.manual_discount_reason = self.manual_discount_percent, self.manual_discount_reason
+        return req
+
+
+def _manual_allowed(body: "StaffStayIn", user: CurrentUser) -> None:
+    if body.manual_discount_percent:
+        if "discount.manual" not in user.permissions:
+            raise HTTPException(403, "Permission 'discount.manual' required for a manual discount")
+        if not (body.manual_discount_reason or "").strip():
+            raise HTTPException(422, "Give the reason for the manual discount")
+
+
+@router.post("/quotes")
+def staff_quote(body: StaffStayIn, db: Session = Depends(get_db), user: CurrentUser = Depends(require_employee)):
+    """Same engine as the guest quote (A16-18), plus a staff manual discount if given."""
+    _manual_allowed(body, user)
+    resort = get_resort(db)
+    q = build_quote(db, resort, body.to_request())
+    taken = inventory.conflicts(db, resort.id, [r["id"] for r in q["rooms"]], body.check_in, body.check_out)
+    q["available"], q["unavailable_room_ids"] = not taken, sorted({t["room_id"] for t in taken})
+    q.pop("guest_list", None)
+    return q
+
+
+class StaffHoldIn(StaffStayIn):
     full_name: str = Field(min_length=2, max_length=160)
     mobile: str = Field(min_length=8, max_length=20)
     email: str | None = Field(default=None, max_length=254)
-    channel: str = Field(pattern="^(VOICE|WHATSAPP)$")
+    channel: str = Field(pattern="^(VOICE|WHATSAPP|WALK_IN)$")   # D-39: walk-in is a separate channel
     terms_read_to_guest: bool = False
     # A6.5 / B8.12: phone and WhatsApp bookings are paid by a payment link.
     payment_option: str = Field(default="ADVANCE", pattern="^(ADVANCE|FULL)$")
@@ -91,6 +122,7 @@ def create_booking(body: StaffHoldIn, db: Session = Depends(get_db),
                    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
     """Phone / WhatsApp booking by an employee (A5.5, A11, A16-16, A16-18). Same availability and
     pricing as the website. A WhatsApp sender's number counts as verified (A5.5)."""
+    _manual_allowed(body, user)
     resort = get_resort(db)
     mobile = normalise_mobile(body.mobile)
     verified = body.channel == "WHATSAPP"
@@ -98,14 +130,15 @@ def create_booking(body: StaffHoldIn, db: Session = Depends(get_db),
     ctx = holds.HoldContext(channel=body.channel, accepted_by="STAFF_VERBAL", actor_user_id=user.user_id,
                             mobile_verified=verified, idempotency_key=idempotency_key)
     cfg = config_service.effective_config(db, resort.id)
-    if cfg.payment_link_validity_minutes is None:
+    if body.channel != "WALK_IN" and cfg.payment_link_validity_minutes is None:
         raise HTTPException(409, "Payment links are switched off until the administrator sets the link validity")
     b = holds.create_hold(db, resort, body.to_request(), cust, ctx, body.terms_read_to_guest)
     if body.whatsapp_opt_in:
         from app.services import messaging
         messaging.record_consent(db, cust.id, True, body.channel, user.user_id)
     b.customer_mobile_verified = cust.mobile_verified_at is not None
-    if not db.scalar(select(PaymentLink).where(PaymentLink.booking_id == b.id)):
+    # D-39: a walk-in guest pays at the desk (cash or UPI, verified by a second person); no payment link.
+    if body.channel != "WALK_IN" and not db.scalar(select(PaymentLink).where(PaymentLink.booking_id == b.id)):
         # B8.12: the dates are held for exactly the link's validity.
         expires = datetime.now(timezone.utc) + timedelta(minutes=cfg.payment_link_validity_minutes)
         alloc = db.get(InventoryAllocation, b.inventory_allocation_id)

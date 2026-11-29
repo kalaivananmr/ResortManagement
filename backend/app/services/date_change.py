@@ -50,7 +50,8 @@ def _stay_request(db: Session, booking: Booking, ci: date, co: date) -> StayRequ
     rooms = [r.room_id for r in db.scalars(select(AllocationRoom).where(
         AllocationRoom.allocation_id == booking.inventory_allocation_id))]
     return StayRequest(check_in=ci, check_out=co, adults=adults, child_ages=ages, room_ids=rooms,
-                       whole_resort=booking.whole_resort)
+                       whole_resort=booking.whole_resort, discount_rule_id=booking.discount_rule_id,
+                       manual_discount_percent=booking.manual_discount_percent)   # D-34: keep the discount
 
 
 def quote(db: Session, resort: Resort, booking: Booking, ci: date, co: date, overrides: dict | None) -> dict:
@@ -176,6 +177,7 @@ def apply(db: Session, resort: Resort, booking: Booking, ci: date, co: date, ove
                                 description=ln["description"], quantity=ln["quantity"], unit_amount=ln["unit_amount"],
                                 tax_amount=ln["tax_amount"], line_total=ln["line_total"], source_rule_id=ln["source_rule_id"],
                                 room_id=ln["room_id"], created_at=now(), amendment_id=am.id,
+                                discount_amount=ln.get("discount_amount", 0),
                                 tax_detail=[{**d, "rate": str(d["rate"]), "amount": str(d["amount"])}
                                             for d in ln["tax_detail"]]))
     if qt["fee"] > 0:
@@ -188,6 +190,7 @@ def apply(db: Session, resort: Resort, booking: Booking, ci: date, co: date, ove
     clear_for_date_change(db, booking, actor)     # meals for the old dates no longer apply; choose meals again
     booking.check_in, booking.check_out, booking.inventory_allocation_id = ci, co, new_alloc.id
     booking.subtotal_amount = q["subtotal"] + qt["fee"]
+    booking.discount_amount = q["discount_total"]
     booking.tax_amount = q["tax_total"] + qt["fee_tax"]
     booking.total_amount = qt["new_total"]
     booking.rounding_adjustment = qt["new_total"] - booking.subtotal_amount - booking.tax_amount

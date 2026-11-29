@@ -7,6 +7,7 @@ import { PaymentPanel, stateBadge, type Doc, type PaymentDetail } from './StaffP
 import { AmendmentList, CancelPanel, DateChangePanel } from './Changes'
 import { OperationsPanel } from './Operations'
 import { MealsPanel } from './Food'
+import { WalkInPayment } from './Phase8'
 
 type Row = {
   reference: string; status: string; channel: string; check_in: string; check_out: string; guest_count: number
@@ -108,6 +109,7 @@ export function BookingDetail() {
               <td className="num">{inr(l.unit_amount)}</td><td className="num">{inr(l.line_total)}</td><td className="num">{inr(l.tax_amount)}</td></tr>
           ))}</tbody>
           <tfoot>
+            {Number((p as unknown as { discount?: number }).discount) > 0 && <tr data-testid="detail-discount"><td colSpan={4}>Discount {(p as unknown as { discount_code?: string }).discount_code ?? ''}{(p as unknown as { manual_discount_percent?: number }).manual_discount_percent ? ` (manual ${Number((p as unknown as { manual_discount_percent?: number }).manual_discount_percent)}%: ${(p as unknown as { manual_discount_reason?: string }).manual_discount_reason})` : ''}, taken off the room amounts</td><td className="num">−{inr((p as unknown as { discount: number }).discount)}</td><td /></tr>}
             <tr><td colSpan={4}>Subtotal</td><td className="num">{inr(p.subtotal)}</td><td /></tr>
             <tr><td colSpan={4}>Tax</td><td className="num">{inr(p.tax)}</td><td /></tr>
             <tr><td colSpan={4}>Rounding</td><td className="num">{inr(p.rounding_adjustment)}</td><td /></tr>
@@ -117,6 +119,9 @@ export function BookingDetail() {
       </div>
       {data.status === 'CANCELLED' && <div className="banner warn" data-testid="cancelled-banner">Cancelled {data.cancelled_by === 'RESORT' ? 'by the resort' : 'at the guest\'s request'}: {data.cancellation_reason}</div>}
       <PaymentPanel reference={data.reference} status={data.status} pd={data.payment_detail} docs={data.documents} checkOut={data.check_out} reload={reload} />
+      {data.status === 'PENDING_PAYMENT' && (data as unknown as { channel: string }).channel === 'WALK_IN' && (
+        <WalkInPayment reference={data.reference} advance={Number(p.non_refundable ?? 0)} total={Number(p.total)} reload={reload} />
+      )}
       <OperationsPanel d={data as never} reload={reload} />
       <MealsPanel reference={data.reference} status={data.status} guests={(data as unknown as { guests: { total: number } }).guests.total} reload={reload} />
       <DateChangePanel reference={data.reference} status={data.status} reload={reload} />

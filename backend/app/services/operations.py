@@ -78,11 +78,11 @@ def _plan_lines(db: Session, booking: Booking, core: list[dict] | None, extra: l
     keep = [{"service_date": c.service_date, "line_type": c.line_type, "description": c.description,
              "quantity": c.quantity, "unit_amount": c.unit_amount, "tax_amount": c.tax_amount,
              "line_total": c.line_total, "source_rule_id": c.source_rule_id, "room_id": c.room_id,
-             "tax_detail": c.tax_detail} for c in current]
+             "tax_detail": c.tax_detail, "discount_amount": c.discount_amount} for c in current]
     if core is not None:
         fields = ("service_date", "line_type", "description", "quantity", "unit_amount", "tax_amount", "line_total",
                   "source_rule_id", "room_id", "tax_detail")
-        core = [{f: ln[f] for f in fields} for ln in core]
+        core = [{**{f: ln[f] for f in fields}, "discount_amount": ln.get("discount_amount", 0)} for ln in core]
         keep = core + [k for k in keep if k["line_type"] not in
                        ("ROOM_NIGHT", "WHOLE_RESORT_NIGHT", "EXTRA_ADULT", "EXTRA_CHILD")]
     lines = keep + extra
@@ -90,7 +90,9 @@ def _plan_lines(db: Session, booking: Booking, core: list[dict] | None, extra: l
     sub = sum((Decimal(str(ln["line_total"])) for ln in lines), Decimal(0))
     tax = sum((Decimal(str(ln["tax_amount"])) for ln in lines), Decimal(0))
     total = round_total(sub + tax, cfg.rounding_rule)
-    return lines, {"subtotal": sub, "tax": tax, "total": total, "delta": total - booking.total_amount}
+    disc = sum((Decimal(str(ln.get("discount_amount") or 0)) for ln in lines), Decimal(0))
+    return lines, {"subtotal": sub, "tax": tax, "total": total, "delta": total - booking.total_amount,
+                   "discount": disc}
 
 
 def _write_lines(db: Session, booking: Booking, am: BookingAmendment, lines: list[dict], totals: dict) -> None:
@@ -99,6 +101,8 @@ def _write_lines(db: Session, booking: Booking, am: BookingAmendment, lines: lis
         db.add(BookingPriceLine(booking_id=booking.id, amendment_id=am.id, created_at=now(), **{
             **ln, "tax_detail": [{**d, "rate": str(d["rate"]), "amount": str(d["amount"])} for d in (ln["tax_detail"] or [])]}))
     booking.subtotal_amount, booking.tax_amount, booking.total_amount = totals["subtotal"], totals["tax"], totals["total"]
+    if "discount" in totals:
+        booking.discount_amount = totals["discount"]
     booking.rounding_adjustment = totals["total"] - totals["subtotal"] - totals["tax"]
     booking.updated_at = now()
     db.flush()
