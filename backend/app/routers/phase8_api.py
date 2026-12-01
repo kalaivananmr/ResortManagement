@@ -134,6 +134,12 @@ def edit_discount(rid: int, body: discounts.DiscountIn, db: Session = Depends(ge
     return discounts.save_rule(db, get_resort(db), body, user.user_id, rid)
 
 
+@admin.post("/discounts/generate", status_code=201)
+def generate_discount(body: discounts.GenerateIn, db: Session = Depends(get_db), user: CurrentUser = Depends(dm)):
+    """CR-4: a code made from the guest's mobile number, valid only for that number and until the expiry date."""
+    return discounts.generate(db, get_resort(db), body, user.user_id)
+
+
 @staff.get("/discount-settings")
 def discount_settings(db: Session = Depends(get_db), user: CurrentUser = Depends(require_employee)):
     from app.services.config_service import effective_config

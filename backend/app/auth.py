@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
-from app.models import Permission, Resort, Role, RolePermission, User, UserRole
+from app.models import Permission, Resort, Role, RolePermission, User, UserMenuAccess, UserRole
 
 EMPLOYEE_ROLES = {"RESERVATIONS", "FRONT_DESK", "ACCOUNTS", "ADMIN"}
 
@@ -32,6 +32,7 @@ class CurrentUser:
     email: str | None
     roles: set[str] = field(default_factory=set)
     permissions: set[str] = field(default_factory=set)
+    menus: set[str] = field(default_factory=set)     # CR-2: menus this user can open
 
     @property
     def is_employee(self) -> bool:
@@ -107,6 +108,12 @@ def _sync_user(db: Session, resort: Resort, claims: dict) -> CurrentUser:
             .where(RolePermission.role_id.in_(wanted or {-1}))
         ).all()
     )
+    role_codes = {r.role_code for r in roles if r.id in wanted}
+    # CR-2: the administrator's per-user menu changes on top of the role defaults.
+    from app import menus
+    overrides = dict(db.execute(select(UserMenuAccess.menu_code, UserMenuAccess.granted)
+                                .where(UserMenuAccess.user_id == user.id)).all())
+    access = menus.effective(role_codes, perms, overrides)
     return CurrentUser(
         user_id=user.id,
         resort_id=resort.id,
@@ -114,8 +121,9 @@ def _sync_user(db: Session, resort: Resort, claims: dict) -> CurrentUser:
         username=claims.get("preferred_username", subject),
         display_name=display,
         email=claims.get("email"),
-        roles={r.role_code for r in roles if r.id in wanted},
-        permissions=perms,
+        roles=role_codes,
+        permissions=perms | access.extra_permissions,
+        menus=access.menus,
     )
 
 
@@ -126,6 +134,14 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> Current
     claims = decode_token(auth[7:].strip())
     user = _sync_user(db, get_resort(db), claims)
     request.state.user = user
+    from app import menus
+    if menus.path_allowed(request.url.path, user.menus) is False:
+        owners = " or ".join(m.label for m in menus.menus_for_path(request.url.path))
+        if request.url.path.startswith("/api/admin") and "ADMIN" not in user.roles:
+            msg = f"Administrator role required (or access to {owners} given in User access configuration)"
+        else:
+            msg = f"You do not have access to {owners}. Ask the administrator (User access configuration)."
+        raise HTTPException(status.HTTP_403_FORBIDDEN, msg)
     return user
 
 
@@ -144,7 +160,12 @@ def require_employee(user: CurrentUser = Depends(get_current_user)) -> CurrentUs
     return user
 
 
-def require_admin(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
-    if "ADMIN" not in user.roles:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator role required")
-    return user
+def require_admin(request: Request, user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    """Administrators; or a user the administrator has given the Administration menu this API path belongs to
+    (CR-2, user access configuration). get_current_user has already refused paths of menus the user lacks."""
+    if "ADMIN" in user.roles:
+        return user
+    from app import menus
+    if menus.path_allowed(request.url.path, user.menus):
+        return user
+    raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator role required")

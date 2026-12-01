@@ -86,6 +86,17 @@ def preview(db: Session, resort: Resort, booking: Booking, by: str) -> dict:
                                                  .where(Payment.booking_id == booking.id,
                                                         Refund.status.in_(("PENDING", "PROCESSING"))))), Decimal(0))
     paid_net = paid - pending
+    if booking.status == "PENDING_PAYMENT":
+        # B8.9: an unpaid booking is not cancelled under a policy (it has none yet); its hold is released
+        # and the booking becomes EXPIRED, so the dates are free again at once.
+        if paid > 0:
+            raise HTTPException(409, "This booking has a payment but is not confirmed yet; "
+                                     "verify or refund the payment first")
+        return {"reference": booking.booking_reference, "cancelled_by": by, "hours_before_check_in": hours,
+                "tier": None, "refund_percentage": Decimal(0), "stay_charges_before_tax": stay_value,
+                "food": food_value, "amount_paid": Decimal(0), "non_refundable": Decimal(0), "refund": Decimal(0),
+                "rule": "Not paid yet: cancelling releases the held dates at once and there is nothing to refund",
+                "allocation": [], "policy": None, "unpaid": True, "at": at}
     non_refundable = min(booking.non_refundable_amount or Decimal(0), paid_net)
     tier, pct, rule = None, Decimal(0), ""
     if by == "RESORT":
@@ -116,22 +127,10 @@ def preview(db: Session, resort: Resort, booking: Booking, by: str) -> dict:
             "tier": tier, "refund_percentage": pct, "stay_charges_before_tax": stay_value, "food": food_value,
             "amount_paid": paid_net, "non_refundable": max(Decimal(0), paid_net - refund), "refund": refund,
             "rule": rule, "allocation": alloc, "policy": (booking.cancellation_policy_snapshot or {}).get("policy_name"),
-            "at": at}
+            "unpaid": False, "at": at}
 
 
-def cancel(db: Session, resort: Resort, booking: Booking, by: str, reason: str, actor: int) -> dict:
-    booking = db.scalar(select(Booking).where(Booking.id == booking.id).with_for_update().execution_options(populate_existing=True))
-    p = preview(db, resort, booking, by)
-    old = booking.status
-    booking.status, booking.cancelled_at, booking.updated_at = "CANCELLED", now(), now()
-    booking.cancelled_by = "RESORT" if by == "RESORT" else "STAFF_FOR_CUSTOMER"
-    booking.cancellation_reason = reason
-    alloc = db.get(InventoryAllocation, booking.inventory_allocation_id)
-    if alloc.status in ("HELD", "CONFIRMED"):
-        alloc.status, alloc.updated_at = "RELEASED", now()
-    db.add(BookingStatusHistory(booking_id=booking.id, old_status=old, new_status="CANCELLED",
-                                changed_by_user_id=actor, changed_at=now(),
-                                change_reason=f"{'Resort' if by == 'RESORT' else 'Guest'} cancellation: {reason}"))
+def _cancel_open_links(db: Session, booking: Booking) -> None:
     for link in db.scalars(select(PaymentLink).where(PaymentLink.booking_id == booking.id,
                                                      PaymentLink.status == "CREATED")):
         link.status = "CANCELLED"
@@ -142,6 +141,39 @@ def cancel(db: Session, resort: Resort, booking: Booking, by: str, reason: str, 
             gw.gateway().cancel_link(link.provider_link_id)
         except gw.GatewayError:
             pass
+
+
+def _release_unpaid(db: Session, resort: Resort, booking: Booking, p: dict, by: str, reason: str, actor: int) -> dict:
+    """Cancel an unpaid (PENDING_PAYMENT) booking: release the hold so the dates are available again."""
+    who = "Resort" if by == "RESORT" else "Guest"
+    _cancel_open_links(db, booking)
+    payments._release_unpaid_booking(db, booking, f"{who} cancellation before payment: {reason}", actor)
+    payments._notify(db, booking, "BOOKING_CANCELLED",
+                     f"{resort.name}: booking {booking.booking_reference} ({booking.check_in:%d %b %Y}) has been "
+                     f"cancelled before payment and the dates have been released. Nothing was paid, so there is "
+                     f"nothing to refund.", f"Booking {booking.booking_reference} cancelled", "CANCELLED")
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="bookings", entity_id=booking.booking_reference,
+                action="CANCEL", before={"status": "PENDING_PAYMENT"},
+                after={"status": booking.status, "by": by, "reason": reason, "dates_released": True})
+    return {**p, "status": booking.status, "refund_ids": []}
+
+
+def cancel(db: Session, resort: Resort, booking: Booking, by: str, reason: str, actor: int) -> dict:
+    booking = db.scalar(select(Booking).where(Booking.id == booking.id).with_for_update().execution_options(populate_existing=True))
+    p = preview(db, resort, booking, by)
+    if p["unpaid"]:
+        return _release_unpaid(db, resort, booking, p, by, reason, actor)
+    old = booking.status
+    booking.status, booking.cancelled_at, booking.updated_at = "CANCELLED", now(), now()
+    booking.cancelled_by = "RESORT" if by == "RESORT" else "STAFF_FOR_CUSTOMER"
+    booking.cancellation_reason = reason
+    alloc = db.get(InventoryAllocation, booking.inventory_allocation_id)
+    if alloc.status in ("HELD", "CONFIRMED"):
+        alloc.status, alloc.updated_at = "RELEASED", now()
+    db.add(BookingStatusHistory(booking_id=booking.id, old_status=old, new_status="CANCELLED",
+                                changed_by_user_id=actor, changed_at=now(),
+                                change_reason=f"{'Resort' if by == 'RESORT' else 'Guest'} cancellation: {reason}"))
+    _cancel_open_links(db, booking)
     refunds = []
     for a in p["allocation"]:
         r = Refund(payment_id=a["payment_id"], idempotency_key=payments._key("cxl"), amount=a["amount"],

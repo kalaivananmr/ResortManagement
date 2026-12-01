@@ -27,7 +27,7 @@ def _spec_tables() -> dict[str, set[str]]:
 # migration 0006). The test fails if the schema drifts in any other way.
 PHASE2_TABLES = {
     "rooms": {"id", "resort_id", "room_code", "room_name", "max_guests", "standard_guest_count", "sort_order",
-              "is_active", "created_at", "updated_at"},
+              "is_active", "created_at", "updated_at", "room_type_id", "size_sqft"},   # v1.1 CR-1
     "allocation_rooms": {"allocation_id", "room_id", "stay_dates", "status"},
     "otp_challenges": {"id", "resort_id", "mobile_e164", "code_hash", "delivery_channel", "requested_ip",
                        "attempts", "max_attempts", "expires_at", "verified_at", "created_at"},
@@ -39,7 +39,12 @@ PHASE2_TABLES = {
     # Phase 8 (migration 0013): D-34 discounts, D-38 retention runs, backups (D-37), security events (DB-026)
     "discount_rules": {"id", "resort_id", "code", "discount_type", "value", "valid_from", "valid_to", "max_uses",
                        "is_active", "rule_name", "kind", "max_percent", "min_nights", "created_by_user_id",
-                       "created_at", "updated_at"},
+                       "created_at", "updated_at",
+                       "customer_mobile_e164", "expires_on", "generated"},   # v1.1 CR-4 (migration 0015)
+    # v1.1 (migration 0015): CR-1 room types, CR-2 user access configuration
+    "room_types": {"id", "resort_id", "type_name", "description", "size_sqft", "max_guests", "standard_guest_count",
+                   "is_active", "created_at", "updated_at"},
+    "user_menu_access": {"user_id", "menu_code", "granted", "updated_by_user_id", "updated_at"},
     "retention_runs": {"id", "resort_id", "cutoff_date", "customers_anonymised", "ran_at"},
     "backup_runs": {"id", "kind", "started_at", "finished_at", "succeeded", "details"},
     "security_events": {"id", "event_type", "source", "details", "created_at"},
@@ -74,7 +79,9 @@ PHASE2_COLUMNS = {
     "chatbot_knowledge_articles": {"keywords", "sort_order"},
     "notification_templates": {"description", "updated_by_user_id", "updated_at"},
     "notifications": {"fallback_of_id"},
-    "resorts": {"legal_name", "gstin", "billing_address", "state_name", "invoice_prefix"},
+    "resorts": {"legal_name", "gstin", "billing_address", "state_name", "invoice_prefix",
+                "brand_color",   # application colour picked by the administrator
+                "property_type", "whole_property_capacity", "upi_ids"},   # v1.1 CR-1, CR-3
     "refunds": {"refund_type"},
     "invoices": {"refund_id", "printed_count"},
 }
@@ -96,7 +103,7 @@ def test_schema_matches_consolidated_spec(runtime_tx):
     assert set(actual) == set(expected), f"table mismatch: {set(actual) ^ set(expected)}"
     for t, cols in expected.items():
         assert actual[t] == cols, f"{t}: {actual[t] ^ cols}"
-    assert len(actual) == 58
+    assert len(actual) == 60
 
 
 def test_api_connects_as_non_owner_runtime_role(runtime_tx):

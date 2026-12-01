@@ -4,9 +4,10 @@
 import { useState } from 'react'
 import { ApiError, api, send } from '../api'
 import { fmtDate, todayIST } from '../booking'
-import { ErrorPanel, Page, fmtDateTime, inr, useApi, useScrollIntoView } from '../ui'
+import { ErrorPanel, Page, fmtDateTime, inr, refreshBranding, useApi, useScrollIntoView } from '../ui'
 
-type AdminRoom = { id: number; room_code: string; room_name: string; max_guests: number; standard_guest_count: number | null; sort_order: number; is_active: boolean }
+type AdminRoom = { id: number; room_code: string; room_name: string; max_guests: number; standard_guest_count: number | null; sort_order: number; is_active: boolean
+  room_type_id: number | null; size_sqft: number | null }
 type Rule = { id: number; rule_name: string; rule_type: string; priority: number; valid_from: string; valid_to: string | null; day_of_week: number | null
   nightly_rate: number; special_date_id: number | null; min_nights: number | null; room_id: number | null; applies_to: string; day_name: string | null; recorded_at: string; supersedes_id: number | null }
 type Special = { id: number; date_type: string; label: string; start_date: string; end_date: string }
@@ -26,9 +27,9 @@ export default function Pricing() {
   const msgRef = useScrollIntoView<HTMLDivElement>(msg?.text)
   const [start, setStart] = useState(todayIST())
   const [asOf, setAsOf] = useState('')
-  const rooms = useApi<AdminRoom[]>('/api/admin/rooms')
   const pl = useApi<PriceList>(`/api/admin/price-list?start=${start}&days=14${asOf ? `&as_of=${encodeURIComponent(new Date(asOf).toISOString())}` : ''}`, [start, asOf])
   const taxes = useApi<Tax[]>('/api/admin/tax-rules')
+  const rooms = useApi<AdminRoom[]>('/api/admin/rooms')
   const [rates, setRates] = useState<Record<number, string>>({})
   const [newRule, setNewRule] = useState({ rule_name: '', rule_type: 'DATE_OVERRIDE', priority: '90', room_id: '', valid_from: todayIST(), valid_to: '', day_of_week: '', nightly_rate: '', special_date_id: '', min_nights: '' })
   const [newSpecial, setNewSpecial] = useState({ date_type: 'FESTIVAL', label: '', start_date: todayIST(), end_date: todayIST() })
@@ -39,7 +40,7 @@ export default function Pricing() {
     try {
       await fn()
       setMsg({ ok: true, text: ok })
-      pl.reload(); rooms.reload(); taxes.reload()
+      pl.reload(); taxes.reload(); rooms.reload()
     } catch (e) {
       setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` })
     }
@@ -51,14 +52,7 @@ export default function Pricing() {
     <Page title="Rooms & pricing" subtitle="Rooms can be let separately or together. Tax is added on top of the price; totals are rounded to the nearest ₹10.">
       {msg && <div ref={msgRef} className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="pricing-message">{msg.text}</div>}
 
-      <div className="panel">
-        <h2>Rooms</h2>
-        {rooms.error && <ErrorPanel error={rooms.error} />}
-        <table data-testid="rooms-table">
-          <thead><tr><th>Code</th><th>Name</th><th>Max guests</th><th>Standard occupancy (included in rate)</th><th>Active</th><th /></tr></thead>
-          <tbody>{rooms.data?.map((r) => <RoomRow key={r.id} room={r} onSave={(b) => run(() => send('PUT', `/api/admin/rooms/${r.id}`, b), `${b.room_name} saved.`)} />)}</tbody>
-        </table>
-      </div>
+      <RoomsSection run={run} />
 
       <div className="panel">
         <h2>Price list</h2>
@@ -189,15 +183,117 @@ export default function Pricing() {
   )
 }
 
-function RoomRow({ room, onSave }: { room: AdminRoom; onSave: (b: Omit<AdminRoom, 'id'>) => void }) {
+type RoomType = { id: number; type_name: string; description: string | null; size_sqft: number | null; max_guests: number
+  standard_guest_count: number | null; is_active: boolean; room_count: number; active_room_count: number }
+type Whole = { property_type: string; whole_property_capacity: number | null; rooms_capacity: number; room_count: number }
+const PROPERTY_TYPES = ['Resort', 'Villa', 'Farm house', 'Homestay', 'Cottage', 'Bungalow', 'Guest house']
+const num = (s: string) => (s === '' ? null : Number(s))
+
+/** CR-1 (1 Dec 2026): room types (size, persons per room, number of rooms), rooms, and the whole property. */
+function RoomsSection({ run }: { run: (fn: () => Promise<unknown>, ok: string) => Promise<void> }) {
+  const rooms = useApi<AdminRoom[]>('/api/admin/rooms')
+  const types = useApi<RoomType[]>('/api/admin/room-types')
+  const whole = useApi<Whole>('/api/admin/whole-property')
+  const blankType = { type_name: '', description: '', size_sqft: '', max_guests: '', standard_guest_count: '', room_count: '1' }
+  const [nt, setNt] = useState(blankType)
+  const [addCount, setAddCount] = useState<Record<number, string>>({})
+  const [wp, setWp] = useState<{ property_type: string; whole_property_capacity: string } | null>(null)
+  const reloadAll = () => { rooms.reload(); types.reload(); whole.reload() }
+  const go = async (fn: () => Promise<unknown>, ok: string) => { await run(fn, ok); reloadAll() }
+  const w = wp ?? (whole.data ? { property_type: whole.data.property_type, whole_property_capacity: whole.data.whole_property_capacity?.toString() ?? '' } : null)
+
+  return (
+    <>
+      <div className="panel" data-testid="room-types">
+        <h2>Room types</h2>
+        <p className="subtitle">A room type gives its size and the persons per room to each room added with it. Changing a type later does not change rooms already added; each room can be set on its own below.</p>
+        {types.error && <ErrorPanel error={types.error} />}
+        <table data-testid="room-types-table">
+          <thead><tr><th>Room type</th><th>Size (sq ft)</th><th>Persons per room</th><th>Standard occupancy</th><th>Number of rooms</th><th>Active</th><th /><th>Add rooms</th></tr></thead>
+          <tbody>{types.data?.map((t) => <TypeRow key={`${t.id}-${t.room_count}`} t={t}
+            onSave={(b) => go(() => send('PUT', `/api/admin/room-types/${t.id}`, b), `Room type ${b.type_name} saved.`)}
+            count={addCount[t.id] ?? '1'} setCount={(v) => setAddCount({ ...addCount, [t.id]: v })}
+            onAdd={(n) => go(() => send('POST', `/api/admin/room-types/${t.id}/rooms`, { count: n }), `${n} room(s) of type ${t.type_name} added.`)} />)}</tbody>
+        </table>
+        <h3>New room type</h3>
+        <div className="grid">
+          <label className="field"><span className="lbl">Room type name</span><input data-testid="rt-name" placeholder="e.g. Deluxe Cottage" value={nt.type_name} onChange={(e) => setNt({ ...nt, type_name: e.target.value })} /></label>
+          <label className="field"><span className="lbl">Size (sq ft)</span><input type="number" data-testid="rt-size" value={nt.size_sqft} onChange={(e) => setNt({ ...nt, size_sqft: e.target.value })} /></label>
+          <label className="field"><span className="lbl">Persons per room</span><input type="number" data-testid="rt-persons" value={nt.max_guests} onChange={(e) => setNt({ ...nt, max_guests: e.target.value })} /></label>
+          <label className="field"><span className="lbl">Standard occupancy (included in the rate)</span><input type="number" data-testid="rt-std" value={nt.standard_guest_count} onChange={(e) => setNt({ ...nt, standard_guest_count: e.target.value })} /></label>
+          <label className="field"><span className="lbl">Number of rooms to add now</span><input type="number" min={0} max={50} data-testid="rt-count" value={nt.room_count} onChange={(e) => setNt({ ...nt, room_count: e.target.value })} /></label>
+          <label className="field"><span className="lbl">Description (optional)</span><input data-testid="rt-desc" value={nt.description} onChange={(e) => setNt({ ...nt, description: e.target.value })} /></label>
+        </div>
+        <button style={{ marginTop: 12 }} data-testid="rt-add" onClick={() => go(async () => {
+          await send('POST', '/api/admin/room-types', { type_name: nt.type_name, description: nt.description || null, size_sqft: num(nt.size_sqft),
+            max_guests: num(nt.max_guests), standard_guest_count: num(nt.standard_guest_count), room_count: Number(nt.room_count || 0) })
+          setNt(blankType)
+        }, `Room type ${nt.type_name} added with ${Number(nt.room_count || 0)} room(s). Set their rates under Rate rules before they are booked.`)}>Add room type</button>
+      </div>
+
+      <div className="panel">
+        <h2>Rooms</h2>
+        {rooms.error && <ErrorPanel error={rooms.error} />}
+        <table data-testid="rooms-table">
+          <thead><tr><th>Code</th><th>Name</th><th>Room type</th><th>Size (sq ft)</th><th>Max guests</th><th>Standard occupancy (included in rate)</th><th>Active</th><th /></tr></thead>
+          <tbody>{rooms.data?.map((r) => <RoomRow key={`${r.id}-${r.room_type_id}-${r.max_guests}`} room={r} types={types.data ?? []}
+            onSave={(b) => go(() => send('PUT', `/api/admin/rooms/${r.id}`, b), `${b.room_name} saved.`)} />)}</tbody>
+        </table>
+      </div>
+
+      {w && whole.data && (
+        <div className="panel" data-testid="whole-property">
+          <h2>Whole-property booking</h2>
+          <p className="subtitle">When every room is booked together, guests book the whole property under this name. Capacity left empty = the rooms' total ({whole.data.rooms_capacity} guests in {whole.data.room_count} rooms).</p>
+          <div className="row">
+            <label className="field"><span className="lbl">Property type</span>
+              <input list="property-types" data-testid="wp-type" value={w.property_type} onChange={(e) => setWp({ ...w, property_type: e.target.value })} />
+              <datalist id="property-types">{PROPERTY_TYPES.map((p) => <option key={p} value={p} />)}</datalist></label>
+            <label className="field"><span className="lbl">Guests when booked as a whole</span>
+              <input type="number" min={1} data-testid="wp-capacity" placeholder={String(whole.data.rooms_capacity)} value={w.whole_property_capacity} onChange={(e) => setWp({ ...w, whole_property_capacity: e.target.value })} /></label>
+            <button data-testid="wp-save" style={{ marginTop: 18 }} onClick={() => go(async () => {
+              await send('PUT', '/api/admin/whole-property', { property_type: w.property_type, whole_property_capacity: num(w.whole_property_capacity) })
+              setWp(null); refreshBranding()
+            }, `Whole ${w.property_type.toLowerCase()} saved.`)}>Save</button>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+function TypeRow({ t, onSave, count, setCount, onAdd }: { t: RoomType; onSave: (b: Record<string, unknown>) => void; count: string
+  setCount: (v: string) => void; onAdd: (n: number) => void }) {
+  const [x, setX] = useState(t)
+  const slug = t.type_name.replace(/\W+/g, '-')
+  return (
+    <tr data-testid={`rt-row-${slug}`}>
+      <td><input value={x.type_name} onChange={(e) => setX({ ...x, type_name: e.target.value })} />{x.description && <><br /><small>{x.description}</small></>}</td>
+      <td><input type="number" style={{ width: 90 }} value={x.size_sqft ?? ''} onChange={(e) => setX({ ...x, size_sqft: num(e.target.value) })} /></td>
+      <td><input type="number" style={{ width: 70 }} value={x.max_guests} onChange={(e) => setX({ ...x, max_guests: Number(e.target.value) })} /></td>
+      <td><input type="number" style={{ width: 70 }} value={x.standard_guest_count ?? ''} onChange={(e) => setX({ ...x, standard_guest_count: num(e.target.value) })} /></td>
+      <td data-testid={`rt-count-${slug}`}>{t.room_count}{t.active_room_count !== t.room_count ? <small> ({t.active_room_count} active)</small> : null}</td>
+      <td><input type="checkbox" checked={x.is_active} onChange={(e) => setX({ ...x, is_active: e.target.checked })} /></td>
+      <td><button className="secondary" onClick={() => onSave({ type_name: x.type_name, description: x.description, size_sqft: x.size_sqft,
+        max_guests: x.max_guests, standard_guest_count: x.standard_guest_count, is_active: x.is_active })}>Save</button></td>
+      <td><div className="row nowrap"><input type="number" min={1} max={50} style={{ width: 60 }} data-testid={`rt-add-count-${slug}`} value={count} onChange={(e) => setCount(e.target.value)} />
+        <button className="secondary" data-testid={`rt-add-rooms-${slug}`} onClick={() => onAdd(Number(count || 1))}>Add</button></div></td>
+    </tr>
+  )
+}
+
+function RoomRow({ room, types, onSave }: { room: AdminRoom; types: RoomType[]; onSave: (b: Omit<AdminRoom, 'id'>) => void }) {
   const [r, setR] = useState(room)
   return (
     <tr>
       <td>{r.room_code}</td>
       <td><input data-testid={`room-name-${r.room_code}`} value={r.room_name} onChange={(e) => setR({ ...r, room_name: e.target.value })} /></td>
+      <td><select data-testid={`room-type-${r.room_code}`} value={r.room_type_id ?? ''} onChange={(e) => setR({ ...r, room_type_id: num(e.target.value) })}>
+        <option value="">—</option>{types.map((t) => <option key={t.id} value={t.id}>{t.type_name}</option>)}</select></td>
+      <td><input type="number" style={{ width: 90 }} data-testid={`room-size-${r.room_code}`} value={r.size_sqft ?? ''} onChange={(e) => setR({ ...r, size_sqft: num(e.target.value) })} /></td>
       <td><input type="number" style={{ width: 80 }} data-testid={`room-max-${r.room_code}`} value={r.max_guests} onChange={(e) => setR({ ...r, max_guests: Number(e.target.value) })} /></td>
       <td><input type="number" style={{ width: 80 }} data-testid={`room-std-${r.room_code}`} value={r.standard_guest_count ?? ''} onChange={(e) => setR({ ...r, standard_guest_count: e.target.value ? Number(e.target.value) : null })} /></td>
-      <td><input type="checkbox" checked={r.is_active} onChange={(e) => setR({ ...r, is_active: e.target.checked })} /></td>
+      <td><input type="checkbox" data-testid={`room-active-${r.room_code}`} checked={r.is_active} onChange={(e) => setR({ ...r, is_active: e.target.checked })} /></td>
       <td><button className="secondary" data-testid={`room-save-${r.room_code}`} onClick={() => { const { id: _id, ...body } = r; onSave(body) }}>Save</button></td>
     </tr>
   )

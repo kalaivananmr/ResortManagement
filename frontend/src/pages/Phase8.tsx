@@ -62,7 +62,7 @@ export function MyBookings() {
       <header className="public-head">
         <div className="brand-lg">Lakshmi Resort</div>
         <div className="row" style={{ justifyContent: 'space-between' }}>
-          <span className="subtitle" style={{ margin: 0, color: '#d9ebe7' }}>My bookings</span>
+          <span className="subtitle" style={{ margin: 0, color: 'var(--brand-ink-soft)' }}>My bookings</span>
           <a href="/book" className="head-link">Book a stay</a>
         </div>
       </header>
@@ -165,8 +165,50 @@ export function MyBookings() {
 // ---------------------------------------------------------------- admin: discounts (D-34)
 
 type Rule = { id: number; rule_name: string; kind: string; code: string | null; discount_type: string; value: number; max_percent: number
-  min_nights: number | null; valid_from: string; valid_to: string | null; max_uses: number | null; is_active: boolean; uses: number; given: number }
-const blank = { rule_name: '', kind: 'PROMO_CODE', code: '', discount_type: 'PERCENT', value: '', max_percent: '', min_nights: '', valid_from: new Date().toLocaleDateString('en-CA'), valid_to: '', max_uses: '', is_active: true }
+  min_nights: number | null; valid_from: string; valid_to: string | null; max_uses: number | null; is_active: boolean; uses: number; given: number
+  customer_mobile_e164: string | null; expires_on: string | null; generated: boolean }
+const blank = { rule_name: '', kind: 'PROMO_CODE', code: '', discount_type: 'PERCENT', value: '', max_percent: '', min_nights: '', valid_from: new Date().toLocaleDateString('en-CA'), valid_to: '', max_uses: '', is_active: true, customer_mobile: '', expires_on: '' }
+const todayLocal = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
+const plusDays = (iso: string, n: number) => { const d = new Date(iso + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA') }
+
+/** CR-4 (1 Dec 2026): a code made from the guest's mobile number, valid for that number only, until its expiry date. */
+function GenerateCode({ onDone }: { onDone: () => void }) {
+  const blankGen = { mobile: '', discount_type: 'PERCENT', value: '', max_percent: '', expires_on: plusDays(todayLocal(), 30), max_uses: '1', min_nights: '', rule_name: '', send_sms: false }
+  const [g, setG] = useState(blankGen)
+  const [made, setMade] = useState<Rule | null>(null)
+  const [err, setErr] = useState('')
+  const set = (p: Partial<typeof g>) => setG({ ...g, ...p })
+  return (
+    <div className="panel" data-testid="gen-panel">
+      <h2>Generate a code for a guest's mobile number</h2>
+      <p className="subtitle">The code is made from the mobile number (its last 4 digits and 4 random letters). It works only on a booking for that number, and only until the expiry date; after that it gives no discount.</p>
+      {err && <div className="banner bad" data-testid="gen-error">{err}</div>}
+      {made && (
+        <div className="banner ok" data-testid="gen-result">
+          Code <strong className="mono" data-testid="gen-code">{made.code}</strong> for {made.customer_mobile_e164}: {made.discount_type === 'PERCENT' ? `${Number(made.value)}%` : inr(made.value)} off, valid until {fmtDate(made.expires_on!)}{made.max_uses ? `, ${made.max_uses} use${made.max_uses > 1 ? 's' : ''}` : ''}.{g.send_sms ? ' Sent to the guest by SMS.' : ''}
+        </div>
+      )}
+      <div className="grid">
+        <label className="field"><span className="lbl">Guest's mobile number</span><input data-testid="gen-mobile" placeholder="98765 43210" value={g.mobile} onChange={(e) => set({ mobile: e.target.value })} /></label>
+        <label className="field"><span className="lbl">Type</span><select data-testid="gen-type" value={g.discount_type} onChange={(e) => set({ discount_type: e.target.value })}><option value="PERCENT">Percentage</option><option value="FIXED">Fixed amount (₹)</option></select></label>
+        <label className="field"><span className="lbl">{g.discount_type === 'PERCENT' ? 'Percentage' : 'Amount (₹)'}</span><input data-testid="gen-value" value={g.value} onChange={(e) => set({ value: e.target.value })} /></label>
+        <label className="field"><span className="lbl">Maximum % of the stay (D-34)</span><input data-testid="gen-max" value={g.max_percent} onChange={(e) => set({ max_percent: e.target.value })} /></label>
+        <label className="field"><span className="lbl">Expiry date (last day it can be used)</span><input type="date" data-testid="gen-expires" min={todayLocal()} value={g.expires_on} onChange={(e) => set({ expires_on: e.target.value })} /></label>
+        <label className="field"><span className="lbl">Number of uses</span><input data-testid="gen-uses" value={g.max_uses} onChange={(e) => set({ max_uses: e.target.value })} /></label>
+        <label className="field"><span className="lbl">Minimum nights (optional)</span><input value={g.min_nights} onChange={(e) => set({ min_nights: e.target.value })} /></label>
+        <label className="field"><span className="lbl">Name (optional)</span><input placeholder="e.g. Repeat guest offer" value={g.rule_name} onChange={(e) => set({ rule_name: e.target.value })} /></label>
+      </div>
+      <label className="row" style={{ margin: '10px 0' }}><input type="checkbox" data-testid="gen-sms" checked={g.send_sms} onChange={(e) => set({ send_sms: e.target.checked })} /> Send the code to the guest by SMS</label>
+      <button data-testid="gen-make" onClick={async () => {
+        setErr(''); setMade(null)
+        try {
+          const r = await send<Rule>('POST', '/api/admin/discounts/generate', { ...g, rule_name: g.rule_name || null, min_nights: g.min_nights || null, max_uses: g.max_uses || null })
+          setMade(r); setG({ ...blankGen, send_sms: g.send_sms }); onDone()
+        } catch (e) { setErr(`${(e as ApiError).status}: ${(e as ApiError).message}`) }
+      }}>Generate code</button>
+    </div>
+  )
+}
 
 export function DiscountsAdmin() {
   const d = useApi<Rule[]>('/api/admin/discounts')
@@ -175,7 +217,8 @@ export function DiscountsAdmin() {
   const ref = useScrollIntoView<HTMLDivElement>(msg?.text)
   const save = async () => {
     setMsg(null)
-    const body = { ...f, code: f.kind === 'PROMO_CODE' ? f.code : null, min_nights: f.min_nights || null, valid_to: f.valid_to || null, max_uses: f.max_uses || null }
+    const body = { ...f, code: f.kind === 'PROMO_CODE' ? f.code : null, min_nights: f.min_nights || null, valid_to: f.valid_to || null, max_uses: f.max_uses || null,
+      customer_mobile: f.kind === 'PROMO_CODE' && f.customer_mobile ? f.customer_mobile : null, expires_on: f.expires_on || null }
     delete (body as { id?: number }).id
     try {
       await (f.id ? send('PUT', `/api/admin/discounts/${f.id}`, body) : send('POST', '/api/admin/discounts', body))
@@ -187,15 +230,19 @@ export function DiscountsAdmin() {
   return (
     <Page title="Discounts" subtitle="Decided (D-34): discounts are included; each has a maximum percentage of the stay charges, set here. One discount per booking (the larger one); food is not discounted; tax is charged on the discounted price. Staff manual discounts are capped in Resort configuration.">
       {msg && <div ref={ref} className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="disc-message">{msg.text}</div>}
+      <GenerateCode onDone={d.reload} />
       <div className="panel">
         <table data-testid="disc-table">
-          <thead><tr><th>Name</th><th>Kind</th><th>Code</th><th>Discount</th><th>Max %</th><th>Min nights</th><th>Valid</th><th>Uses</th><th className="num">Given</th><th>Active</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Kind</th><th>Code</th><th>For mobile</th><th>Discount</th><th>Max %</th><th>Min nights</th><th>Valid</th><th>Expires</th><th>Uses</th><th className="num">Given</th><th>Active</th><th /></tr></thead>
           <tbody>{d.data?.map((r) => (
-            <tr key={r.id}><td>{r.rule_name}</td><td>{r.kind === 'PROMO_CODE' ? 'Promo code' : 'Automatic'}</td><td className="mono">{r.code ?? '—'}</td>
+            <tr key={r.id} data-testid={`disc-row-${r.code ?? r.id}`}><td>{r.rule_name}</td><td>{r.kind === 'PROMO_CODE' ? (r.generated ? 'Generated code' : 'Promo code') : 'Automatic'}</td><td className="mono">{r.code ?? '—'}</td>
+              <td>{r.customer_mobile_e164 ?? 'Anyone'}</td>
               <td>{r.discount_type === 'PERCENT' ? `${Number(r.value)}%` : inr(r.value)}</td><td>{Number(r.max_percent)}%</td><td>{r.min_nights ?? '—'}</td>
-              <td>{fmtDate(r.valid_from)}{r.valid_to ? ` – ${fmtDate(r.valid_to)}` : ' onwards'}</td><td>{r.uses}{r.max_uses ? ` of ${r.max_uses}` : ''}</td>
+              <td>{fmtDate(r.valid_from)}{r.valid_to ? ` – ${fmtDate(r.valid_to)}` : ' onwards'}</td>
+              <td data-testid={`disc-expires-${r.code ?? r.id}`}>{r.expires_on ? <>{fmtDate(r.expires_on)}{r.expires_on < todayLocal() && <> <span className="badge bad">Expired</span></>}</> : '—'}</td>
+              <td>{r.uses}{r.max_uses ? ` of ${r.max_uses}` : ''}</td>
               <td className="num">{inr(r.given)}</td><td>{r.is_active ? 'Yes' : 'No'}</td>
-              <td><button className="secondary" data-testid={`disc-edit-${r.code ?? r.id}`} onClick={() => setF({ ...blank, ...r, code: r.code ?? '', value: String(r.value), max_percent: String(r.max_percent), min_nights: r.min_nights ? String(r.min_nights) : '', valid_to: r.valid_to ?? '', max_uses: r.max_uses ? String(r.max_uses) : '' })}>Edit</button></td></tr>
+              <td><button className="secondary" data-testid={`disc-edit-${r.code ?? r.id}`} onClick={() => setF({ ...blank, ...r, code: r.code ?? '', value: String(r.value), max_percent: String(r.max_percent), min_nights: r.min_nights ? String(r.min_nights) : '', valid_to: r.valid_to ?? '', max_uses: r.max_uses ? String(r.max_uses) : '', customer_mobile: r.customer_mobile_e164 ?? '', expires_on: r.expires_on ?? '' })}>Edit</button></td></tr>
           ))}</tbody>
         </table>
       </div>
@@ -212,6 +259,8 @@ export function DiscountsAdmin() {
           <label className="field"><span className="lbl">Valid for check-ins from</span><input type="date" value={f.valid_from} onChange={(e) => set({ valid_from: e.target.value })} /></label>
           <label className="field"><span className="lbl">until (optional)</span><input type="date" value={f.valid_to} onChange={(e) => set({ valid_to: e.target.value })} /></label>
           <label className="field"><span className="lbl">Maximum uses (optional)</span><input value={f.max_uses} onChange={(e) => set({ max_uses: e.target.value })} /></label>
+          <label className="field"><span className="lbl">Expiry date (optional; last day the code can be used)</span><input type="date" data-testid="disc-expires" value={f.expires_on} onChange={(e) => set({ expires_on: e.target.value })} /></label>
+          {f.kind === 'PROMO_CODE' && <label className="field"><span className="lbl">Only for mobile number (optional)</span><input data-testid="disc-mobile" placeholder="Anyone" value={f.customer_mobile} onChange={(e) => set({ customer_mobile: e.target.value })} /></label>}
         </div>
         <label className="row" style={{ margin: '10px 0' }}><input type="checkbox" data-testid="disc-active" checked={f.is_active} onChange={(e) => set({ is_active: e.target.checked })} /> Active</label>
         <div className="row"><button data-testid="disc-save" onClick={save}>Save discount</button>{f.id && <button className="secondary" onClick={() => setF(blank)}>New instead</button>}</div>

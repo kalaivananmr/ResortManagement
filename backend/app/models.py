@@ -25,6 +25,10 @@ class Resort(Base):
     billing_address: Mapped[str | None]
     state_name: Mapped[str | None]
     invoice_prefix: Mapped[str]
+    brand_color: Mapped[str]
+    property_type: Mapped[str] = mapped_column(default="Resort")         # CR-1: "Villa", "Resort", ...
+    whole_property_capacity: Mapped[int | None] = mapped_column(default=None)
+    upi_ids: Mapped[list] = mapped_column(JSONB, default=list)            # CR-3: up to 9 UPI IDs
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 
@@ -145,6 +149,17 @@ class RolePermission(Base):
     __table_args__ = {"schema": "resort_app"}
     role_id: Mapped[int] = mapped_column(ForeignKey("resort_app.roles.id"), primary_key=True)
     permission_id: Mapped[int] = mapped_column(ForeignKey("resort_app.permissions.id"), primary_key=True)
+
+
+class UserMenuAccess(Base):
+    """CR-2: the administrator's change to one user's menu (granted = added, not granted = removed)."""
+    __tablename__ = "user_menu_access"
+    __table_args__ = {"schema": "resort_app"}
+    user_id: Mapped[int] = mapped_column(ForeignKey("resort_app.users.id"), primary_key=True)
+    menu_code: Mapped[str] = mapped_column(String(40), primary_key=True)
+    granted: Mapped[bool]
+    updated_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("resort_app.users.id"))
+    updated_at: Mapped[datetime]
 
 
 class TermsVersion(Base):

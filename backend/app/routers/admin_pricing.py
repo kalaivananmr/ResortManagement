@@ -32,6 +32,40 @@ def edit_room(room_id: int, body: pa.RoomIn, db: Session = Depends(get_db), user
     return pa.room_out(pa.save_room(db, get_resort(db), body, user.user_id, room_id))
 
 
+# ---------- CR-1: room types and the whole property ----------
+
+@router.get("/room-types")
+def list_room_types(db: Session = Depends(get_db)):
+    return pa.list_types(db, get_resort(db))
+
+
+@router.post("/room-types", status_code=201)
+def add_room_type(body: pa.RoomTypeIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    """A new room type; `room_count` rooms of the type are added at once with its size and persons per room."""
+    return pa.save_type(db, get_resort(db), body, user.user_id)
+
+
+@router.put("/room-types/{type_id}")
+def edit_room_type(type_id: int, body: pa.RoomTypeIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    """Changes the type only; rooms already added keep their own size and capacity."""
+    return pa.save_type(db, get_resort(db), body, user.user_id, type_id)
+
+
+@router.post("/room-types/{type_id}/rooms", status_code=201)
+def add_rooms(type_id: int, body: pa.AddRoomsIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return [pa.room_out(r) for r in pa.add_rooms_of_type(db, get_resort(db), type_id, body.count, user.user_id)]
+
+
+@router.get("/whole-property")
+def whole_property(db: Session = Depends(get_db)):
+    return pa.whole_property_out(db, get_resort(db))
+
+
+@router.put("/whole-property")
+def save_whole_property(body: pa.WholePropertyIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.save_whole_property(db, get_resort(db), body, user.user_id)
+
+
 @router.get("/price-list")
 def price_list(start: date, days: int = Query(14, ge=1, le=62), as_of: datetime | None = None,
                db: Session = Depends(get_db)):

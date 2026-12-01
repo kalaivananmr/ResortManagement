@@ -10,6 +10,7 @@ type Preview = {
   hours_before_check_in: number; tier: { tier: number; refund_percentage: string } | null; refund_percentage: number
   stay_charges_before_tax: number; food: number; amount_paid: number; non_refundable: number; refund: number; rule: string
   allocation: { payment_id: number; kind: string; method: string | null; amount: number }[]; policy: string | null
+  unpaid: boolean
 }
 
 export function CancelPanel({ reference, status, reload }: { reference: string; status: string; reload: () => void }) {
@@ -33,7 +34,9 @@ export function CancelPanel({ reference, status, reload }: { reference: string; 
   const confirm = async () => {
     try {
       await send('POST', `/api/staff/bookings/${reference}/cancel`, { by, reason })
-      setMsg({ ok: true, text: 'Booking cancelled. The guest has been told the refund; refunds wait for Administrator approval.' })
+      setMsg({ ok: true, text: p?.unpaid
+        ? 'Booking cancelled before payment. The held dates are available again and the guest has been told.'
+        : 'Booking cancelled. The dates are available again. The guest has been told the refund; refunds wait for Administrator approval.' })
       setP(null)
       reload()
     } catch (e) { setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` }) }
@@ -48,14 +51,20 @@ export function CancelPanel({ reference, status, reload }: { reference: string; 
       </div>
       {p && (
         <div data-testid="cancel-preview-result" style={{ marginTop: 12 }}>
+          {p.unpaid ? (
+            <div className="banner info" data-testid="cancel-unpaid">
+              This booking has not been paid. Cancelling it releases the held dates straight away; there is nothing to refund.
+            </div>
+          ) : (<>
           <div className="cards">
             <div className="card"><div className="k">Hours before check-in</div><div className="v">{Number(p.hours_before_check_in).toFixed(1)}</div></div>
             <div className="card"><div className="k">{by === 'RESORT' ? 'Resort cancellation' : 'Tier applied'}</div><div className="v" data-testid="cx-tier">{by === 'RESORT' ? `${Number(p.refund_percentage)}%` : p.tier ? `Tier ${p.tier.tier} · ${Number(p.refund_percentage)}%` : 'none'}</div></div>
             <div className="card"><div className="k">Refund</div><div className="v" data-testid="cx-refund">{inr(p.refund)}</div></div>
             <div className="card"><div className="k">Non-refundable</div><div className="v" data-testid="cx-nonref">{inr(p.non_refundable)}</div></div>
           </div>
-          <p className="subtitle">{p.rule}. Paid {inr(p.amount_paid)}; stay charges before tax {inr(p.stay_charges_before_tax)}{Number(p.food) ? `; food ${inr(p.food)}` : ''}. Policy: {p.policy}.
+          <p className="subtitle">{p.rule}. Paid {inr(p.amount_paid)}; stay charges before tax {inr(p.stay_charges_before_tax)}{Number(p.food) ? `; food ${inr(p.food)}` : ''}.{p.policy && ` Policy: ${p.policy}.`}
             {p.allocation.length > 0 && <> Refund from: {p.allocation.map((a) => `payment #${a.payment_id} (${a.kind}${a.method ? `, ${a.method}` : ''}) ${inr(a.amount)}`).join('; ')}.</>}</p>
+          </>)}
           <div className="row">
             <input style={{ flex: 1 }} data-testid="cancel-reason" placeholder="Reason (sent to the guest)" value={reason} onChange={(e) => setReason(e.target.value)} />
             <button data-testid="cancel-confirm" disabled={reason.trim().length < 3} onClick={confirm}>Confirm cancellation</button>

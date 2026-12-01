@@ -14,10 +14,25 @@ router = APIRouter(prefix="/api", tags=["common"])
 
 @router.get("/me")
 def me(user: CurrentUser = Depends(get_current_user)):
+    from app import menus
+    allowed = [m for m in menus.MENUS if m.code in user.menus]
     return {"user_id": user.user_id, "username": user.username, "display_name": user.display_name,
             "email": user.email, "roles": sorted(user.roles), "permissions": sorted(user.permissions),
-            "is_employee": user.is_employee}
+            "is_employee": user.is_employee,
+            # CR-2: the sidebar is built from these (registry order); pages of other menus are refused.
+            "menus": [m.out() for m in allowed],
+            "denied_paths": [m.path for m in menus.MENUS if m.code not in user.menus]}
 
+
+@router.get("/branding")
+def branding(db: Session = Depends(get_db)):
+    """No sign-in needed: the login and guest pages show the colour, the property name and how to pay by UPI."""
+    from app.services.pricing import active_rooms
+    r = get_resort(db)
+    rooms = active_rooms(db, r.id)
+    return {"brand_color": r.brand_color, "property_name": r.name, "property_type": r.property_type,
+            "whole_property_capacity": r.whole_property_capacity or sum(x.max_guests for x in rooms),
+            "address": r.billing_address, "gstin": r.gstin, "upi_ids": r.upi_ids or []}
 
 @router.get("/terms/current/{document_type}")
 def current_terms(document_type: str, db: Session = Depends(get_db),

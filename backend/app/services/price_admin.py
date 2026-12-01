@@ -14,11 +14,11 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Resort
-from app.models_booking import GuestChargeRule, PricingRule, Room, SpecialDate, TaxRule
+from app.models_booking import GuestChargeRule, PricingRule, Room, RoomType, SpecialDate, TaxRule
 from app.services.audit import changed_only, write_audit
 from app.services.pricing import DAY_NAMES, PriceList, active_rooms, first_shared_night, nights_of
 
@@ -31,29 +31,72 @@ def _row(obj, fields: list[str]) -> dict:
     return {f: getattr(obj, f) for f in fields}
 
 
-# ---------------------------------------------------------------- rooms
+# ---------------------------------------------------------------- rooms and room types (CR-1)
 
-ROOM_FIELDS = ["room_code", "room_name", "max_guests", "standard_guest_count", "sort_order", "is_active"]
+ROOM_FIELDS = ["room_code", "room_name", "max_guests", "standard_guest_count", "sort_order", "is_active",
+               "room_type_id", "size_sqft"]
+TYPE_FIELDS = ["type_name", "description", "size_sqft", "max_guests", "standard_guest_count", "is_active"]
 
 
 class RoomIn(BaseModel):
+    """max_guests / standard_guest_count / size_sqft left out on a new room are taken from its room type."""
     model_config = ConfigDict(extra="forbid")
     room_code: str = Field(min_length=1, max_length=20)
     room_name: str = Field(min_length=1, max_length=80)
-    max_guests: int = Field(gt=0, le=50)
+    max_guests: int | None = Field(default=None, gt=0, le=50)
     standard_guest_count: int | None = Field(default=None, gt=0)
     sort_order: int = 0
     is_active: bool = True
+    room_type_id: int | None = None
+    size_sqft: int | None = Field(default=None, gt=0, le=100000)
+
+
+class RoomTypeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type_name: str = Field(min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=300)
+    size_sqft: int | None = Field(default=None, gt=0, le=100000)
+    max_guests: int = Field(gt=0, le=50)                      # persons per room
+    standard_guest_count: int | None = Field(default=None, gt=0)
+    is_active: bool = True
+    room_count: int = Field(default=0, ge=0, le=50)          # rooms to add now (new type only)
 
     @model_validator(mode="after")
     def _std(self):
         if self.standard_guest_count and self.standard_guest_count > self.max_guests:
-            raise ValueError("Standard occupancy cannot be more than the room's maximum guests")
+            raise ValueError("Standard occupancy cannot be more than the persons per room")
         return self
+
+
+class AddRoomsIn(BaseModel):
+    count: int = Field(ge=1, le=50)
 
 
 def room_out(r: Room) -> dict:
     return {"id": r.id, **_row(r, ROOM_FIELDS)}
+
+
+def type_out(db: Session, t: RoomType) -> dict:
+    rooms = list(db.scalars(select(Room).where(Room.room_type_id == t.id)))
+    return {"id": t.id, **_row(t, TYPE_FIELDS), "room_count": len(rooms),
+            "active_room_count": sum(r.is_active for r in rooms)}
+
+
+def list_types(db: Session, resort: Resort) -> list[dict]:
+    return [type_out(db, t) for t in db.scalars(select(RoomType).where(RoomType.resort_id == resort.id)
+                                                 .order_by(RoomType.is_active.desc(), RoomType.id))]
+
+
+def _type(db: Session, resort: Resort, type_id: int) -> RoomType:
+    t = db.get(RoomType, type_id)
+    if t is None or t.resort_id != resort.id:
+        raise HTTPException(422, "Unknown room type")
+    return t
+
+
+def _check_std(max_guests: int, standard: int | None) -> None:
+    if standard and standard > max_guests:
+        raise HTTPException(422, "Standard occupancy cannot be more than the room's maximum guests")
 
 
 def save_room(db: Session, resort: Resort, body: RoomIn, actor: int, room_id: int | None = None) -> Room:
@@ -61,9 +104,19 @@ def save_room(db: Session, resort: Resort, body: RoomIn, actor: int, room_id: in
                                          Room.id != (room_id or -1)))
     if clash:
         raise HTTPException(409, f"Room code {body.room_code} is already used")
+    sent = body.model_fields_set
+    vals = body.model_dump()
+    rtype = _type(db, resort, body.room_type_id) if body.room_type_id is not None else None
     now = _now()
     if room_id is None:
-        r = Room(resort_id=resort.id, created_at=now, updated_at=now, **body.model_dump())
+        if rtype is not None:      # a new room starts with its type's size and capacity
+            for k in ("max_guests", "standard_guest_count", "size_sqft"):
+                if vals[k] is None:
+                    vals[k] = getattr(rtype, k)
+        if vals["max_guests"] is None:
+            raise HTTPException(422, "Give the number of persons the room takes, or choose a room type")
+        _check_std(vals["max_guests"], vals["standard_guest_count"])
+        r = Room(resort_id=resort.id, created_at=now, updated_at=now, **vals)
         db.add(r)
         db.flush()
         write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="rooms", entity_id=r.id,
@@ -73,8 +126,14 @@ def save_room(db: Session, resort: Resort, body: RoomIn, actor: int, room_id: in
     if r is None or r.resort_id != resort.id:
         raise HTTPException(404, "Room not found")
     before = room_out(r)
-    for k, v in body.model_dump().items():
+    for k, v in vals.items():
+        # Callers that do not send the type or size leave them as they are.
+        if k in ("room_type_id", "size_sqft") and k not in sent:
+            continue
+        if k == "max_guests" and v is None:
+            continue
         setattr(r, k, v)
+    _check_std(r.max_guests, r.standard_guest_count)
     r.updated_at = now
     db.flush()
     b, a = changed_only(before, room_out(r))
@@ -82,6 +141,90 @@ def save_room(db: Session, resort: Resort, body: RoomIn, actor: int, room_id: in
         write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="rooms", entity_id=r.id,
                     action="UPDATE", before=b, after=a)
     return r
+
+
+def _next_codes(db: Session, resort: Resort, type_name: str, n: int) -> list[str]:
+    """Codes for new rooms of a type: initials and a number, e.g. Deluxe Cottage -> DC1, DC2; Suite -> SUI1."""
+    words = "".join(ch if ch.isalnum() else " " for ch in type_name).split()
+    prefix = ("".join(w[0] for w in words) if len(words) > 1 else (words[0][:3] if words else "RM")).upper()[:8]
+    used = set(db.scalars(select(Room.room_code).where(Room.resort_id == resort.id)))
+    codes, i = [], 1
+    while len(codes) < n:
+        if f"{prefix}{i}" not in used:
+            codes.append(f"{prefix}{i}")
+        i += 1
+    return codes
+
+
+def add_rooms_of_type(db: Session, resort: Resort, type_id: int, count: int, actor: int) -> list[Room]:
+    """Adds `count` rooms of the type, each with the type's size and persons per room."""
+    t = _type(db, resort, type_id)
+    last = db.scalar(select(func.max(Room.sort_order)).where(Room.resort_id == resort.id)) or 0
+    existing = db.scalar(select(func.count()).select_from(Room).where(Room.room_type_id == t.id)) or 0
+    return [save_room(db, resort, RoomIn(room_code=code, room_name=f"{t.type_name} {existing + i}",
+                                         room_type_id=t.id, sort_order=last + i), actor)
+            for i, code in enumerate(_next_codes(db, resort, t.type_name, count), start=1)]
+
+
+def save_type(db: Session, resort: Resort, body: RoomTypeIn, actor: int, type_id: int | None = None) -> dict:
+    name = body.type_name.strip()
+    clash = db.scalar(select(RoomType).where(RoomType.resort_id == resort.id,
+                                             func.lower(RoomType.type_name) == name.lower(),
+                                             RoomType.id != (type_id or -1)))
+    if clash:
+        raise HTTPException(409, f"Room type {name} already exists")
+    vals = {**body.model_dump(exclude={"room_count"}), "type_name": name}
+    now = _now()
+    if type_id is None:
+        t = RoomType(resort_id=resort.id, created_at=now, updated_at=now, **vals)
+        db.add(t)
+        db.flush()
+        write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="room_types", entity_id=t.id,
+                    action="CREATE", before=None, after={**_row(t, TYPE_FIELDS), "rooms_added": body.room_count})
+        if body.room_count:
+            add_rooms_of_type(db, resort, t.id, body.room_count, actor)
+        return type_out(db, t)
+    if body.room_count:
+        raise HTTPException(422, "Add rooms to an existing type with 'Add rooms'")
+    t = db.get(RoomType, type_id)
+    if t is None or t.resort_id != resort.id:
+        raise HTTPException(404, "Room type not found")
+    before = _row(t, TYPE_FIELDS)
+    for k, v in vals.items():
+        setattr(t, k, v)
+    t.updated_at = now
+    db.flush()
+    b, a = changed_only(before, _row(t, TYPE_FIELDS))
+    if a:
+        write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="room_types", entity_id=t.id,
+                    action="UPDATE", before=b, after=a)
+    return type_out(db, t)
+
+
+# ---------------------------------------------------------------- whole property (CR-1)
+
+class WholePropertyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    property_type: str = Field(min_length=1, max_length=40)        # "Villa", "Resort", "Farm house", ...
+    whole_property_capacity: int | None = Field(default=None, gt=0, le=500)
+
+
+def whole_property_out(db: Session, resort: Resort) -> dict:
+    rooms = active_rooms(db, resort.id)
+    return {"property_type": resort.property_type, "whole_property_capacity": resort.whole_property_capacity,
+            "rooms_capacity": sum(r.max_guests for r in rooms), "room_count": len(rooms)}
+
+
+def save_whole_property(db: Session, resort: Resort, body: WholePropertyIn, actor: int) -> dict:
+    before = {"property_type": resort.property_type, "whole_property_capacity": resort.whole_property_capacity}
+    resort.property_type = body.property_type.strip()
+    resort.whole_property_capacity = body.whole_property_capacity
+    b, a = changed_only(before, {"property_type": resort.property_type,
+                                 "whole_property_capacity": resort.whole_property_capacity})
+    if a:
+        write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="resorts", entity_id=resort.id,
+                    action="UPDATE", before=b, after=a)
+    return whole_property_out(db, resort)
 
 
 # ---------------------------------------------------------------- special dates

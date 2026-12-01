@@ -81,3 +81,11 @@ The business answer is given as written; "Interpretation" is how it will be buil
 
 - D-38 (personal-data retention): **configurable by the administrator as a number of years and months** (for example 1 year 5 months). Built in Phase 8.
 - Phase 8 built 29 Nov 2026 with D-13, D-14, D-34, D-37, D-38 (retention in years and months; test value 1 year 5 months) and D-39. Still open: response-time and availability targets (rest of D-37). Needs legal advice: invoices and audit records keep names after anonymisation (tax law / audit integrity), reporting of foreign nationals (A5.9), data-breach procedure (A20).
+
+## Version 1.1 change requests (1 Dec 2026)
+
+- CR-1: room types configured by the administrator (size, persons per room, number of rooms; a room takes its type's values when added and can then be set on its own). The whole property has a configurable type name ("Villa", "Resort", ...) and capacity (empty = the rooms' total). Existing rooms became type "Standard room".
+- CR-2: **User access configuration** (replaces "Users, roles & permissions"): the administrator gives or takes away each menu for each staff user, on top of the role defaults. Menus come from one registry (`backend/app/menus.py`), so later menus appear automatically. Enforced by the API. User access configuration itself stays with administrators.
+- CR-3: property details: name, address, GST and up to 9 UPI IDs (shown to guests paying the balance at the resort).
+- CR-4: discount codes generated from a guest's mobile number (M + last 4 digits + 4 random characters), valid only for that number, with an expiry date; any promo code can have an expiry date and an optional mobile number. Expired codes give no discount.
+- CR-5: availability is a monthly calendar (Monday to Sunday); clicking a date (or a free room on it) opens New phone booking for that date.

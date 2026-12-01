@@ -1,7 +1,7 @@
 # Lakshmi Resort – Booking Management System
 
 Implementation of *Resort Booking Management System Development Specification v2.0*.
-**Current state: all 8 phases built.** Reports for Phases 1-8 are in `reports/`. Business decisions: `docs/decisions.md`.
+**Current state: all 8 phases built, plus version 1.1 change requests (1 Dec 2026).** Reports for Phases 1-8 and v1.1 are in `reports/`. Business decisions: `docs/decisions.md`.
 
 ## Layout
 | Folder | Contents |

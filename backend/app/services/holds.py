@@ -102,6 +102,7 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
             raise HTTPException(422, "Food choices for these dates have closed. Book without meals; the resort can "
                                      "add meals for you.")
     inventory.expire_holds(db)  # B8.2: clear stale holds before trying to allocate
+    req.customer_mobile = customer.mobile_e164   # CR-4: a code issued for one number works only for that number
     quote = build_quote(db, resort, req)
     cfg = effective_config(db, resort.id)
     _abuse_checks(db, cfg, customer, ctx)

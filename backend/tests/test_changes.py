@@ -393,3 +393,41 @@ def test_policy_accepted_required_and_db055_current_policy_applies(client, h, R)
     finally:
         sql("UPDATE resort_app.cancellation_policies SET is_active = false WHERE id = :i", i=created.json()["id"])
         sql("UPDATE resort_app.cancellation_policies SET effective_to = NULL WHERE id = :i", i=old_policy)
+
+
+# ---------------------------------------------------------------- cancelling frees the dates
+
+def _room_status(client, R, ci: str) -> str:
+    return client.get(f"/api/availability?start={ci}&days=1").json()["calendar"][0]["rooms"][str(R["R1"])]["status"]
+
+
+def test_unpaid_booking_cancel_releases_dates_without_policy(client, h, R):
+    """Bug fix: cancelling a PENDING_PAYMENT booking (no policy yet) failed with a 500 (chk_confirmed_totals).
+    B8.9: it is released instead (EXPIRED, hold RELEASED) and the dates are free at once."""
+    s = slot(R, "R1", weekend=False)
+    b, _ = web_hold(client, s)
+    ref = b["reference"]
+    sql("UPDATE resort_app.bookings SET cancellation_policy_id = NULL, cancellation_policy_snapshot = NULL "
+        "WHERE booking_reference = :r", r=ref)                       # as for a phone booking awaiting payment
+    assert _room_status(client, R, s["check_in"]) != "FREE"
+    p = client.get(f"/api/staff/bookings/{ref}/cancellation-preview", headers=h["reservations1"]).json()
+    assert p["unpaid"] is True and amt(p["refund"]) == 0 and p["allocation"] == []
+    r = client.post(f"/api/staff/bookings/{ref}/cancel", headers=h["reservations1"], json={"reason": "No payment"})
+    assert r.status_code == 200, r.text
+    v = staff_view(client, h, ref)
+    assert v["status"] == "EXPIRED" and v["allocation"]["status"] == "RELEASED"
+    assert _room_status(client, R, s["check_in"]) == "FREE"
+    web_hold(client, s)                                              # the same dates can be booked again
+    body = scalar("SELECT payload->>'body' FROM resort_app.notifications WHERE event_code = 'BOOKING_CANCELLED' "
+                  "AND booking_id = (SELECT id FROM resort_app.bookings WHERE booking_reference = :r) LIMIT 1", r=ref)
+    assert "dates have been released" in body
+
+
+def test_confirmed_booking_cancel_frees_dates(client, h, R):
+    s = slot(R, "R1", weekend=False)
+    ref, _ = booked(client, R, stay=s)
+    assert _room_status(client, R, s["check_in"]) != "FREE"
+    r = client.post(f"/api/staff/bookings/{ref}/cancel", headers=h["reservations1"], json={"reason": "Guest called"})
+    assert r.status_code == 200, r.text
+    assert _room_status(client, R, s["check_in"]) == "FREE"
+    web_hold(client, s)

@@ -156,3 +156,19 @@ def test_business_date_uses_resort_timezone(client, h):
 def test_resort_timezone_must_be_iana(client, h):
     r = client.put("/api/admin/resort", json={"name": "Lakshmi Resort", "timezone": "IST"}, headers=h["admin1"])
     assert r.status_code == 422
+
+
+def test_brand_colour_admin_sets_everyone_reads(client, h):
+    # Anyone (even signed out: login and guest booking pages) can read the colour.
+    assert client.get("/api/branding").json()["brand_color"] == "#1d5c55"
+    # Only the administrator may change it.
+    assert client.put("/api/admin/branding", json={"brand_color": "#123456"}, headers=h["frontdesk1"]).status_code == 403
+    assert client.put("/api/admin/branding", json={"brand_color": "#123456"}).status_code == 401
+    for bad in ("123456", "#12345", "#12345g", "red"):
+        assert client.put("/api/admin/branding", json={"brand_color": bad}, headers=h["admin1"]).status_code == 422
+    r = client.put("/api/admin/branding", json={"brand_color": "#A4372A"}, headers=h["admin1"])
+    assert r.status_code == 200 and r.json()["brand_color"] == "#a4372a"
+    assert client.get("/api/branding").json()["brand_color"] == "#a4372a"
+    audit = client.get("/api/admin/audit-logs", params={"entity_name": "resorts"}, headers=h["admin1"]).json()
+    assert any((a["after"] or {}).get("brand_color") == "#a4372a" for a in audit["items"])
+    client.put("/api/admin/branding", json={"brand_color": "#1d5c55"}, headers=h["admin1"])

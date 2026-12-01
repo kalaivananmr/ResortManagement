@@ -318,11 +318,15 @@ def seed_phase2(c, rid: int) -> None:
     if c.execute(text("SELECT 1 FROM rooms WHERE resort_id = :r"), {"r": rid}).first():
         return
     room_ids = []
+    # CR-1: every room has a type (TEST DATA: one "Standard room" type of 250 sq ft for 4 persons).
+    type_id = c.execute(text(
+        "INSERT INTO room_types (resort_id, type_name, size_sqft, max_guests, standard_guest_count) "
+        "VALUES (:r, 'Standard room', 250, 4, 2) RETURNING id"), {"r": rid}).scalar()
     for i, (code, name, mx, std) in enumerate(ROOMS, start=1):
         room_ids.append(c.execute(text(
-            "INSERT INTO rooms (resort_id, room_code, room_name, max_guests, standard_guest_count, sort_order) "
-            "VALUES (:r, :c, :n, :m, :s, :o) RETURNING id"),
-            {"r": rid, "c": code, "n": name, "m": mx, "s": std, "o": i}).scalar())
+            "INSERT INTO rooms (resort_id, room_code, room_name, max_guests, standard_guest_count, sort_order, "
+            "room_type_id, size_sqft) VALUES (:r, :c, :n, :m, :s, :o, :t, 250) RETURNING id"),
+            {"r": rid, "c": code, "n": name, "m": mx, "s": std, "o": i, "t": type_id}).scalar())
     sd = c.execute(text("INSERT INTO special_dates (resort_id, date_type, label, start_date, end_date, recorded_at) "
                         "VALUES (:r, :t, :l, :a, :b, :rec) RETURNING id"),
                    {"r": rid, "t": FESTIVAL[0], "l": FESTIVAL[1], "a": FESTIVAL[2], "b": FESTIVAL[3],

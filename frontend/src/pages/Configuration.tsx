@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, send } from '../api'
 import { ErrorPanel, Page, useApi } from '../ui'
+import { applyBrand, contrastWithWhite, DEFAULT_BRAND, hexToRgb, rememberBrand, rgbToHex, type Rgb } from '../theme'
 
 type Kind = 'int' | 'money' | 'time' | 'bool' | 'select' | 'text'
 type F = { key: string; label: string; kind: Kind; options?: string[]; help?: string; required?: boolean; decision?: string }
@@ -234,7 +235,8 @@ export default function Configuration() {
         </div>
       </div>
 
-      <BusinessDetails />
+      <BrandColour />
+      <PropertyDetails />
       <div className="panel">
         <h2>Effective-dated versions</h2>
         <table data-testid="config-versions">
@@ -267,31 +269,142 @@ export default function Configuration() {
   )
 }
 
-type ResortMaster = { name: string; timezone: string; legal_name: string | null; gstin: string | null; billing_address: string | null; state_name: string | null; invoice_prefix: string }
+type Upi = { upi_id: string; label: string | null }
+type ResortMaster = { name: string; timezone: string; legal_name: string | null; gstin: string | null; billing_address: string | null
+  state_name: string | null; invoice_prefix: string; upi_ids: Upi[]; property_type: string }
+const MAX_UPI = 9
 
-/** D-27 (decided): GST details printed on tax invoices are administrator settings. */
-function BusinessDetails() {
+/** CR-3 (1 Dec 2026): property name, address, GST and up to 9 UPI IDs. D-27: GST details print on tax invoices;
+ *  the UPI IDs are shown to guests who pay the balance at the resort. */
+function PropertyDetails() {
   const { data, reload } = useApi<ResortMaster>('/api/admin/resort')
   const [f, setF] = useState<ResortMaster | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  useEffect(() => { if (data) setF(data) }, [data])
+  useEffect(() => { if (data) setF({ ...data, upi_ids: data.upi_ids ?? [] }) }, [data])
   if (!f) return null
   const field = (k: keyof ResortMaster, label: string, help?: string) => (
     <label className="field" key={k}><span className="lbl">{label}</span>
-      <input data-testid={`biz-${k}`} value={f[k] ?? ''} onChange={(e) => setF({ ...f, [k]: e.target.value || null })} />{help && <small>{help}</small>}</label>
+      <input data-testid={`biz-${k}`} value={(f[k] as string | null) ?? ''} onChange={(e) => setF({ ...f, [k]: e.target.value || null })} />{help && <small>{help}</small>}</label>
+  )
+  const setUpi = (i: number, p: Partial<Upi>) => setF({ ...f, upi_ids: f.upi_ids.map((u, j) => (j === i ? { ...u, ...p } : u)) })
+  return (
+    <div className="panel" data-testid="property-details">
+      <h3>Property details</h3>
+      <p className="subtitle">The name and address are shown to guests and printed on tax invoices with the GST details. The UPI IDs are shown to guests who pay at the resort.</p>
+      {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="biz-message">{msg.text}</div>}
+      <div className="grid">
+        {field('name', 'Property name')}
+        {field('property_type', 'Property type', 'What guests book as a whole, e.g. Villa or Resort')}
+        {field('billing_address', 'Address')}
+        {field('legal_name', 'Legal name (on invoices)')}
+        {field('gstin', 'GSTIN', '15 characters, e.g. 33ABCDE1234F1Z5')}
+        {field('state_name', 'State')}
+        {field('invoice_prefix', 'Invoice number prefix', 'Up to 4 letters/digits, e.g. LR → LR/26-27/000001')}
+      </div>
+      <h3 style={{ marginTop: 18 }}>UPI IDs <small>({f.upi_ids.length} of {MAX_UPI})</small></h3>
+      <table className="compact" data-testid="upi-table">
+        <thead><tr><th>#</th><th>UPI ID</th><th>Label (optional)</th><th /></tr></thead>
+        <tbody>
+          {f.upi_ids.map((u, i) => (
+            <tr key={i}>
+              <td>{i + 1}</td>
+              <td><input data-testid={`upi-id-${i}`} value={u.upi_id} placeholder="name@bank" onChange={(e) => setUpi(i, { upi_id: e.target.value.trim() })} /></td>
+              <td><input data-testid={`upi-label-${i}`} value={u.label ?? ''} placeholder="e.g. Main account" onChange={(e) => setUpi(i, { label: e.target.value || null })} /></td>
+              <td><button className="secondary" data-testid={`upi-remove-${i}`} onClick={() => setF({ ...f, upi_ids: f.upi_ids.filter((_, j) => j !== i) })}>Remove</button></td>
+            </tr>
+          ))}
+          {f.upi_ids.length === 0 && <tr><td colSpan={4}><small>No UPI IDs yet.</small></td></tr>}
+        </tbody>
+      </table>
+      <div className="row" style={{ marginTop: 10 }}>
+        <button className="secondary" data-testid="upi-add" disabled={f.upi_ids.length >= MAX_UPI}
+          onClick={() => setF({ ...f, upi_ids: [...f.upi_ids, { upi_id: '', label: null }] })}>Add UPI ID</button>
+        {f.upi_ids.length >= MAX_UPI && <small data-testid="upi-max">Up to {MAX_UPI} UPI IDs can be added.</small>}
+      </div>
+      <button style={{ marginTop: 14 }} data-testid="biz-save" onClick={async () => {
+        setMsg(null)
+        try {
+          await send('PUT', '/api/admin/resort', { ...f, upi_ids: f.upi_ids.filter((u) => u.upi_id) })
+          setMsg({ ok: true, text: 'Property details saved.' }); reload()
+        } catch (e) { setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` }) }
+      }}>Save property details</button>
+    </div>
+  )
+}
+
+const SWATCHES = ['#1d5c55', '#0f766e', '#1e5a8a', '#2f4b9a', '#5b3e96', '#8e2f5a', '#a4372a', '#9a5b12', '#3f6212', '#374151']
+
+/** The application's main colour, picked like the Windows colour dialog: a colour field, Red/Green/Blue
+ *  0–255 or a hex code. The page previews it at once; Save makes it the colour for every user. */
+function BrandColour() {
+  const { data, reload } = useApi<{ brand_color: string }>('/api/branding')
+  const saved = data?.brand_color ?? DEFAULT_BRAND
+  const [rgb, setRgb] = useState<Rgb | null>(null)
+  const [hexText, setHexText] = useState('')
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  useEffect(() => { if (data) { setRgb(hexToRgb(data.brand_color)); setHexText(data.brand_color) } }, [data])
+  // Leaving the page without saving puts the saved colour back.
+  useEffect(() => () => applyBrand(localStorage.getItem('brand_color') ?? DEFAULT_BRAND), [])
+  if (!rgb) return null
+  const hex = rgbToHex(rgb)
+  const pick = (c: Rgb) => { setRgb(c); setHexText(rgbToHex(c)); applyBrand(rgbToHex(c)); setMsg(null) }
+  const channel = (k: keyof Rgb, label: string) => (
+    <label key={k}><span>{label}</span>
+      <input type="number" min={0} max={255} data-testid={`brand-${k}`} value={rgb[k]}
+        onChange={(e) => pick({ ...rgb, [k]: Math.max(0, Math.min(255, Number(e.target.value) || 0)) })} /></label>
   )
   return (
     <div className="panel">
-      <h3>Business and GST details (printed on tax invoices)</h3>
-      {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="biz-message">{msg.text}</div>}
-      <div className="grid">
-        {field('legal_name', 'Legal name')}{field('gstin', 'GSTIN', '15 characters, e.g. 33ABCDE1234F1Z5')}{field('billing_address', 'Address')}
-        {field('state_name', 'State')}{field('invoice_prefix', 'Invoice number prefix', 'Up to 4 letters/digits, e.g. LR → LR/26-27/000001')}
+      <h3>Application colour</h3>
+      <p className="subtitle" style={{ marginTop: 0 }}>Used for the menu bar, buttons, links and headings on every page, including the
+        login and guest booking pages. Other users see the new colour the next time they open or refresh the app.</p>
+      {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="brand-message">{msg.text}</div>}
+      <div className="colour-picker">
+        <section>
+          <div className="cp-title">Colours</div>
+          <input type="color" className="cp-field" data-testid="brand-picker" value={hex} aria-label="Colour field"
+            onChange={(e) => pick(hexToRgb(e.target.value)!)} />
+          <small>Click the box to open the colour field</small>
+        </section>
+        <section>
+          <div className="cp-title">Colour model: RGB</div>
+          <div className="cp-values">
+            {channel('r', 'Red')}{channel('g', 'Green')}{channel('b', 'Blue')}
+            <label><span>Hex</span>
+              <input data-testid="brand-hex" value={hexText} maxLength={7}
+                onChange={(e) => {
+                  setHexText(e.target.value)
+                  const c = hexToRgb(e.target.value)
+                  if (c) { setRgb(c); applyBrand(rgbToHex(c)); setMsg(null) }
+                }} /></label>
+          </div>
+        </section>
+        <section>
+          <div className="cp-title">Standard</div>
+          <div className="cp-swatches">
+            {SWATCHES.map((c) => <button key={c} title={c} aria-label={c} className={c === hex ? 'on' : ''}
+              style={{ background: c }} onClick={() => pick(hexToRgb(c)!)} />)}
+          </div>
+          <div className="cp-compare">
+            <div><small>New</small><span data-testid="brand-new" style={{ background: hex }} /></div>
+            <div><small>Current</small><span data-testid="brand-current" style={{ background: saved }} /></div>
+          </div>
+        </section>
       </div>
-      <button style={{ marginTop: 12 }} data-testid="biz-save" onClick={async () => {
-        try { await send('PUT', '/api/admin/resort', f); setMsg({ ok: true, text: 'Business details saved.' }); reload() }
-        catch (e) { setMsg({ ok: false, text: (e as ApiError).message }) }
-      }}>Save business details</button>
+      {contrastWithWhite(hex) < 4.5 && <div className="banner warn" style={{ marginTop: 16 }} data-testid="brand-contrast">
+        This colour is light: links and headings in it will be hard to read on a white background. A darker shade is recommended.</div>}
+      <div className="row" style={{ marginTop: 12 }}>
+        <button data-testid="brand-save" disabled={hex === saved} onClick={async () => {
+          try {
+            const r = await send<{ brand_color: string }>('PUT', '/api/admin/branding', { brand_color: hex })
+            rememberBrand(r.brand_color)
+            setMsg({ ok: true, text: 'Application colour saved for all users.' })
+            reload()
+          } catch (e) { setMsg({ ok: false, text: (e as ApiError).message }) }
+        }}>Save colour</button>
+        <button className="secondary" disabled={hex === saved} onClick={() => pick(hexToRgb(saved)!)}>Cancel</button>
+        <button className="secondary" disabled={hex === DEFAULT_BRAND} onClick={() => pick(hexToRgb(DEFAULT_BRAND)!)}>Default colour</button>
+      </div>
     </div>
   )
 }

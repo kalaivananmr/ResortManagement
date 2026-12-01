@@ -18,6 +18,11 @@ router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(re
 
 # ---------- Resort and configuration ----------
 
+class UpiId(BaseModel):
+    upi_id: str = Field(min_length=3, max_length=100, pattern=r"^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9.-]{1,63}$")
+    label: str | None = Field(default=None, max_length=60)      # e.g. "Main account", "Manager's phone"
+
+
 class ResortUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     timezone: str = Field(min_length=1, max_length=64)
@@ -27,13 +32,18 @@ class ResortUpdate(BaseModel):
     billing_address: str | None = Field(default=None, max_length=500)
     state_name: str | None = Field(default=None, max_length=60)
     invoice_prefix: str = Field(default="LR", pattern=r"^[A-Z0-9]{1,4}$")
+    # CR-3: up to 9 UPI IDs for guests paying at the resort. Left out = unchanged.
+    upi_ids: list[UpiId] | None = Field(default=None, max_length=9)
+    property_type: str | None = Field(default=None, min_length=1, max_length=40)    # CR-1; left out = unchanged
 
 
 RESORT_FIELDS = ["name", "timezone", "legal_name", "gstin", "billing_address", "state_name", "invoice_prefix"]
 
 
 def _resort_out(r) -> dict:
-    return {"id": r.id, "code": r.code, **{f: getattr(r, f) for f in RESORT_FIELDS}}
+    return {"id": r.id, "code": r.code, **{f: getattr(r, f) for f in RESORT_FIELDS},
+            "upi_ids": r.upi_ids or [], "property_type": r.property_type,
+            "whole_property_capacity": r.whole_property_capacity}
 
 
 @router.get("/resort")
@@ -50,15 +60,40 @@ def update_resort(body: ResortUpdate, db: Session = Depends(get_db),
     except (ZoneInfoNotFoundError, ValueError):
         raise HTTPException(422, "Timezone must be an IANA identifier such as Asia/Kolkata")
     r = get_resort(db)
-    before = {f: getattr(r, f) for f in RESORT_FIELDS}
+    fields = RESORT_FIELDS + [f for f in ("upi_ids", "property_type") if getattr(body, f) is not None]
+    before = {f: getattr(r, f) for f in fields}
     for f in RESORT_FIELDS:
         setattr(r, f, getattr(body, f))
+    if body.upi_ids is not None:
+        ids = [{"upi_id": u.upi_id.strip().lower(), "label": (u.label or "").strip() or None} for u in body.upi_ids]
+        if len({u["upi_id"] for u in ids}) != len(ids):
+            raise HTTPException(422, "Each UPI ID can be listed only once")
+        r.upi_ids = ids
+    if body.property_type is not None:
+        r.property_type = body.property_type.strip()
     from app.services.audit import changed_only
-    b, a = changed_only(before, {f: getattr(r, f) for f in RESORT_FIELDS})
+    b, a = changed_only(before, {f: getattr(r, f) for f in fields})
     if a:
         write_audit(db, resort_id=r.id, actor_user_id=user.user_id, entity_name="resorts", entity_id=r.id,
                     action="UPDATE", before=b, after=a)
     return _resort_out(r)
+
+
+class BrandingUpdate(BaseModel):
+    brand_color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+@router.put("/branding")
+def update_branding(body: BrandingUpdate, db: Session = Depends(get_db),
+                    user: CurrentUser = Depends(require_permission("config.manage"))):
+    """The application's main colour; every page picks it up from /api/branding."""
+    r = get_resort(db)
+    new = body.brand_color.lower()
+    if new != r.brand_color:
+        write_audit(db, resort_id=r.id, actor_user_id=user.user_id, entity_name="resorts", entity_id=r.id,
+                    action="UPDATE", before={"brand_color": r.brand_color}, after={"brand_color": new})
+        r.brand_color = new
+    return {"brand_color": r.brand_color}
 
 
 @router.get("/configuration")
@@ -166,6 +201,98 @@ def access_matrix(db: Session = Depends(get_db)):
                    "roles": sorted(rc for uid, rc in user_roles if uid == u.id)} for u in users],
         "identity_provider": "Keycloak realm 'lakshmi-resort' (staff MFA: TOTP required)",
     }
+
+
+# ---------- CR-2: user access configuration (menus per user) ----------
+
+def _user_access(db: Session, resort, u: User) -> dict:
+    from app import auth, menus
+    from app.models import UserMenuAccess
+    role_rows = db.execute(select(Role.id, Role.role_code).join(UserRole, UserRole.role_id == Role.id)
+                           .where(UserRole.user_id == u.id)).all()
+    roles = {c for _, c in role_rows}
+    perms = set(db.scalars(select(Permission.permission_code)
+                           .join(RolePermission, RolePermission.permission_id == Permission.id)
+                           .where(RolePermission.role_id.in_([i for i, _ in role_rows] or [-1]))))
+    overrides = dict(db.execute(select(UserMenuAccess.menu_code, UserMenuAccess.granted)
+                                .where(UserMenuAccess.user_id == u.id)).all())
+    eff = menus.effective(roles, perms, overrides)
+    admin = "ADMIN" in roles
+    return {"id": u.id, "display_name": u.display_name, "email": u.email, "is_active": u.is_active,
+            "roles": sorted(roles), "is_employee": bool(roles & auth.EMPLOYEE_ROLES),
+            "menus": {m.code: {"default": m.default(roles, perms), "override": overrides.get(m.code),
+                               "has": m.code in eff.menus,
+                               "locked": (not m.grantable and not admin) or (not m.removable and admin)}
+                      for m in menus.MENUS}}
+
+
+@router.get("/user-access")
+def user_access(db: Session = Depends(get_db), _: CurrentUser = Depends(require_permission("users.manage"))):
+    """Every menu (from the menu registry, so menus added later appear here too) and, for each staff user, whether
+    they have it by role, and the administrator's change if any."""
+    from app import menus
+    resort = get_resort(db)
+    users = db.scalars(select(User).where(User.resort_id == resort.id).order_by(User.id)).all()
+    rows = [_user_access(db, resort, u) for u in users]
+    return {"menus": [{**m.out(), "default_text": m.default_text, "grantable": m.grantable,
+                       "removable": m.removable} for m in menus.MENUS],
+            "users": [r for r in rows if r["is_employee"]],
+            "guests_hidden": sum(not r["is_employee"] for r in rows)}
+
+
+class UserAccessIn(BaseModel):
+    # menu code -> GRANT (add), REMOVE (take away) or DEFAULT (as the user's roles say)
+    menus: dict[str, str] = Field(min_length=1)
+
+
+@router.put("/user-access/{user_id}")
+def set_user_access(user_id: int, body: UserAccessIn, db: Session = Depends(get_db),
+                    user: CurrentUser = Depends(require_permission("users.manage"))):
+    from app import menus
+    from app.models import UserMenuAccess
+    resort = get_resort(db)
+    u = db.get(User, user_id)
+    if u is None or u.resort_id != resort.id:
+        raise HTTPException(404, "User not found")
+    current = _user_access(db, resort, u)
+    if not current["is_employee"]:
+        raise HTTPException(422, "Menus can be given only to resort staff; guests use the guest pages")
+    admin = "ADMIN" in current["roles"]
+    before, after = {}, {}
+    for code, choice in body.menus.items():
+        m = menus.BY_CODE.get(code)
+        if m is None:
+            raise HTTPException(422, f"Unknown menu: {code}")
+        choice = choice.upper()
+        if choice not in ("GRANT", "REMOVE", "DEFAULT"):
+            raise HTTPException(422, "Choose GRANT, REMOVE or DEFAULT for each menu")
+        if choice == "GRANT" and not m.grantable and not admin:
+            raise HTTPException(422, f"{m.label} can be used only by administrators")
+        if choice == "REMOVE" and not m.removable and admin:
+            raise HTTPException(422, f"{m.label} cannot be taken away from an administrator")
+        state = current["menus"][code]
+        want = None if choice == "DEFAULT" else choice == "GRANT"
+        if want is not None and want == state["default"]:
+            want = None                              # same as the role default: no override needed
+        if want == state["override"]:
+            continue
+        row = db.get(UserMenuAccess, (u.id, code))
+        if want is None:
+            if row is not None:
+                db.delete(row)
+        elif row is None:
+            db.add(UserMenuAccess(user_id=u.id, menu_code=code, granted=want, updated_by_user_id=user.user_id,
+                                  updated_at=datetime.now().astimezone()))
+        else:
+            row.granted, row.updated_by_user_id, row.updated_at = want, user.user_id, datetime.now().astimezone()
+        label = lambda v: "role default" if v is None else ("added" if v else "removed")  # noqa: E731
+        before[m.label], after[m.label] = label(state["override"]), label(want)
+    db.flush()
+    if after:
+        write_audit(db, resort_id=resort.id, actor_user_id=user.user_id, entity_name="user_menu_access",
+                    entity_id=u.id, action="UPDATE", before={"user": u.display_name, **before},
+                    after={"user": u.display_name, **after})
+    return _user_access(db, resort, u)
 
 
 # ---------- Audit log ----------

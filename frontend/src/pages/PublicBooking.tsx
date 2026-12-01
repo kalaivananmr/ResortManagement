@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { marked } from 'marked'
 import { ApiError, api, get, send } from '../api'
 import { Countdown, QuoteView, StayForm, defaultStay, fmtDate, useRooms, type Quote, type Stay } from '../booking'
-import { inr, useScrollIntoView } from '../ui'
+import { inr, useScrollIntoView, useBranding } from '../ui'
 import { BookingStatusView, PayPanel } from './GuestPayment'
 import { GuestMeals, MealPicker, type FoodSel } from './Food'
 
@@ -37,12 +37,22 @@ function stayFromLink(s: Stay): Stay {
     room_ids: [] }
 }
 
+/** CR-1 / CR-3: the property's name and what it is called when booked as a whole (administrator settings). */
+function PublicHeadText() {
+  const b = useBranding()
+  return (
+    <>
+      <div className="brand-lg" data-testid="public-name">{b?.property_name ?? 'Lakshmi Resort'}</div>
+      <div className="row" style={{ justifyContent: 'space-between' }}><span className="subtitle" style={{ margin: 0, color: 'var(--brand-ink-soft)' }}>Book a room, or the whole {(b?.property_type ?? 'resort').toLowerCase()}</span><a href="/my" className="head-link" data-testid="my-link">My bookings</a></div>
+    </>
+  )
+}
+
 function PublicShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="public">
       <header className="public-head">
-        <div className="brand-lg">Lakshmi Resort</div>
-        <div className="row" style={{ justifyContent: 'space-between' }}><span className="subtitle" style={{ margin: 0, color: '#d9ebe7' }}>Book a room, or the whole resort</span><a href="/my" className="head-link" data-testid="my-link">My bookings</a></div>
+        <PublicHeadText />
       </header>
       <main className="public-main">{children}</main>
     </div>
@@ -86,7 +96,7 @@ function BookingFlow() {
       setErr(d?.errors?.length ? d.errors.join(' · ') : ae.message)
     }
   }
-  const getQuote = () => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', { ...stay, food, promo_code: promo.trim() || null })))
+  const getQuote = () => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', { ...stay, food, promo_code: promo.trim() || null, mobile: mobile.trim() || null })))
   const requestOtp = () => run(async () => setOtpInfo(await send('POST', '/api/auth/otp/request', { mobile })))
   const verifyOtp = () =>
     run(async () => {
@@ -107,8 +117,7 @@ function BookingFlow() {
   return (
     <div className="public">
       <header className="public-head">
-        <div className="brand-lg">Lakshmi Resort</div>
-        <div className="row" style={{ justifyContent: 'space-between' }}><span className="subtitle" style={{ margin: 0, color: '#d9ebe7' }}>Book a room, or the whole resort</span><a href="/my" className="head-link" data-testid="my-link">My bookings</a></div>
+        <PublicHeadText />
       </header>
       <main className="public-main">
         {err && <div ref={errRef} className="banner bad" data-testid="booking-error">{err}</div>}

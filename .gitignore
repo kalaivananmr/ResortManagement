@@ -7,3 +7,4 @@ frontend/dist/
 e2e/test-results/
 reports/playwright-html/
 reports/lock-dump-*.txt
+reports/~$*

@@ -9,11 +9,32 @@ export type Me = {
   roles: string[]
   permissions: string[]
   is_employee: boolean
+  /** CR-2: menus this user can open (registry order) and the pages of the menus they cannot. */
+  menus: MenuItem[]
+  denied_paths: string[]
 }
+export type MenuItem = { code: string; label: string; group: string; path: string }
+
+/** CR-1 / CR-3: property name, type, whole-property capacity and UPI IDs (public, no sign-in). */
+export type Branding = {
+  brand_color: string; property_name: string; property_type: string; whole_property_capacity: number
+  address: string | null; gstin: string | null; upi_ids: { upi_id: string; label: string | null }[]
+}
+let brandingPromise: Promise<Branding> | null = null
+export function useBranding(): Branding | null {
+  const [b, setB] = useState<Branding | null>(null)
+  useEffect(() => {
+    brandingPromise ??= get<Branding>('/api/branding')
+    brandingPromise.then(setB).catch(() => { brandingPromise = null })
+  }, [])
+  return b
+}
+export const refreshBranding = () => { brandingPromise = null }
 
 export const MeContext = createContext<Me | null>(null)
 export const useMe = () => useContext(MeContext)!
 export const can = (me: Me, perm: string) => me.permissions.includes(perm)
+export const hasMenu = (me: Me, code: string) => me.menus.some((m) => m.code === code)
 
 export function useApi<T>(path: string | null, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null)

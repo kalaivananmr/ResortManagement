@@ -34,14 +34,20 @@ function describe(detail: unknown): string {
 
 export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
   const user = await currentUser()
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(user ? { Authorization: `Bearer ${user.access_token}` } : {}),
-      ...(init.headers ?? {}),
-    },
-  })
+  let res: Response
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(user ? { Authorization: `Bearer ${user.access_token}` } : {}),
+        ...(init.headers ?? {}),
+      },
+    })
+  } catch {
+    // No response at all: the server is down, or it failed before it could answer.
+    throw new ApiError(0, 'The server could not complete this request. Please try again; if it keeps happening, tell the administrator.')
+  }
   const body = res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text()
   if (!res.ok) throw new ApiError(res.status, (body as { detail?: unknown })?.detail ?? body)
   return body as T

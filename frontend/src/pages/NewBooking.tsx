@@ -10,13 +10,25 @@ type Held = { reference: string; status: string; price: { total: number }; alloc
 
 export default function NewBooking() {
   const rooms = useRooms()
-  const [stay, setStay] = useState<Stay>(defaultStay())
+  // CR-5: the availability calendar opens this page with ?check_in=YYYY-MM-DD (and &room=<id> for one room).
+  const [stay, setStay] = useState<Stay>(() => {
+    const q = new URLSearchParams(window.location.search)
+    const ci = q.get('check_in')
+    const s = defaultStay()
+    if (!ci || !/^\d{4}-\d{2}-\d{2}$/.test(ci)) return s
+    const co = new Date(ci + 'T00:00:00')
+    co.setDate(co.getDate() + 1)
+    return { ...s, check_in: ci, check_out: co.toLocaleDateString('en-CA'), room_ids: q.get('room') ? [Number(q.get('room'))] : [] }
+  })
   const [quote, setQuote] = useState<Quote | null>(null)
   const [guest, setGuest] = useState({ full_name: '', mobile: '', email: '', channel: 'VOICE' })
   const [read, setRead] = useState(false)
   const [link, setLink] = useState({ payment_option: 'ADVANCE', send_whatsapp: true, send_email: false, whatsapp_opt_in: false })
-  const [disc, setDisc] = useState({ manual_discount_percent: '', manual_discount_reason: '' })
-  const discBody = () => (disc.manual_discount_percent ? { manual_discount_percent: disc.manual_discount_percent, manual_discount_reason: disc.manual_discount_reason } : {})
+  const [disc, setDisc] = useState({ manual_discount_percent: '', manual_discount_reason: '', promo_code: '' })
+  const discBody = () => ({
+    ...(disc.manual_discount_percent ? { manual_discount_percent: disc.manual_discount_percent, manual_discount_reason: disc.manual_discount_reason } : {}),
+    ...(disc.promo_code.trim() ? { promo_code: disc.promo_code.trim() } : {}),
+  })
   const enquiryId = new URLSearchParams(window.location.search).get('enquiry')
   useEffect(() => {
     if (!enquiryId) return
@@ -42,6 +54,9 @@ export default function NewBooking() {
   return (
     <Page title="New phone, WhatsApp or walk-in booking" subtitle="Uses the same availability and price list as the website. The booking is confirmed only after a verified payment (Phase 3).">
       {err && <div ref={errRef} className="banner bad" data-testid="staff-booking-error">{err}</div>}
+      {new URLSearchParams(window.location.search).get('check_in') && !held && (
+        <div className="banner info" data-testid="from-calendar">Date picked on the availability calendar: check-in {stay.check_in}. Choose the rooms, nights and guests, then check the price.</div>
+      )}
       {held && (
         <div className="banner ok" data-testid="staff-hold-ok">
           Held as <Link to={`/bookings/${held.reference}`}><strong data-testid="staff-hold-ref">{held.reference}</strong></Link> — total {inr(held.price.total)}, status {held.status}.
@@ -59,6 +74,8 @@ export default function NewBooking() {
             <input data-testid="manual-pct" style={{ width: 120 }} value={disc.manual_discount_percent} onChange={(e) => { setDisc({ ...disc, manual_discount_percent: e.target.value }); setQuote(null) }} /></label>
           <label className="field" style={{ flex: 1 }}><span className="lbl">Reason</span>
             <input data-testid="manual-reason" value={disc.manual_discount_reason} onChange={(e) => { setDisc({ ...disc, manual_discount_reason: e.target.value }); setQuote(null) }} /></label>
+          <label className="field"><span className="lbl">Guest's promo code (optional)</span>
+            <input data-testid="staff-promo" style={{ width: 150 }} value={disc.promo_code} onChange={(e) => { setDisc({ ...disc, promo_code: e.target.value.toUpperCase() }); setQuote(null) }} /></label>
         </div>
       </div>
       {quote && <div className="panel"><QuoteView q={quote} /></div>}

@@ -42,13 +42,14 @@ export default function Audit() {
         <span className="subtitle" style={{ margin: 0 }}>{data?.total ?? 0} entries</span>
       </div>
       <div className="panel">
-        <table data-testid="audit-table">
+        <table data-testid="audit-table" style={{ tableLayout: 'fixed' }}>
+          <colgroup><col style={{ width: 150 }} /><col style={{ width: 140 }} /><col style={{ width: 220 }} /><col style={{ width: 110 }} /><col /></colgroup>
           <thead><tr><th>When (IST)</th><th>Who</th><th>Entity</th><th>Action</th><th>Changes (before → after)</th></tr></thead>
           <tbody>
             {data?.items.map((a) => (
               <tr key={a.id}>
                 <td>{fmtDateTime(a.created_at)}</td><td>{a.actor}</td>
-                <td><span className="mono">{a.entity_name}#{a.entity_id}</span></td>
+                <td><span className="mono" style={{ overflowWrap: 'anywhere' }}>{a.entity_name}#{a.entity_id}</span></td>
                 <td><span className="badge brand">{a.action}</span></td>
                 <td><Changes before={a.before} after={a.after} /></td>
               </tr>

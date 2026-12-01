@@ -175,7 +175,7 @@ test.describe.serial('Administrator: configuration, terms and audit', () => {
   })
 
   test('E2E-14 (A2.1) permission matrix: date change and configuration are Administrator-only', async () => {
-    await page.getByRole('link', { name: 'Users, roles & permissions' }).click()
+    await page.getByRole('link', { name: 'User access configuration' }).click()
     const row = (code: string) => page.getByTestId('permission-matrix').locator('tr', { hasText: code })
     // Columns: permission, GUEST, RESERVATIONS, FRONT_DESK, ACCOUNTS, ADMIN
     for (const code of ['booking.change_dates', 'config.manage']) {

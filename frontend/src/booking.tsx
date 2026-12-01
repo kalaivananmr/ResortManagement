@@ -1,9 +1,10 @@
 // Shared booking UI: stay form (dates, rooms, guests) and the itemised price breakdown (A9.2).
 import { useEffect, useState } from 'react'
 import { get } from './api'
-import { inr } from './ui'
+import { inr, useBranding } from './ui'
 
-export type Room = { id: number; code: string; name: string; max_guests: number; standard_guest_count: number | null }
+export type Room = { id: number; code: string; name: string; max_guests: number; standard_guest_count: number | null
+  room_type?: string | null; size_sqft?: number | null }
 export type Stay = {
   check_in: string
   check_out: string
@@ -33,7 +34,8 @@ export type Quote = {
   lines: Line[]
   subtotal: number
   discount_total?: number
-  discount?: { source: string; code: string | null; name: string; amount: number; percent_of_stay: number } | null
+  discount?: { source: string; code: string | null; name: string; amount: number; percent_of_stay: number
+    mobile_bound?: boolean; mobile_checked?: boolean; expires_on?: string | null } | null
   stay_value_before_discount?: number
   tax_total: number
   total_before_rounding: number
@@ -70,6 +72,7 @@ export function useRooms() {
 }
 
 export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s: Stay) => void; rooms: Room[] }) {
+  const brand = useBranding()
   const [ages, setAges] = useState(value.child_ages.join(', '))
   const set = (p: Partial<Stay>) => onChange({ ...value, ...p })
   const toggle = (id: number) =>
@@ -103,13 +106,14 @@ export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s
       <div className="room-picker" data-testid="room-picker">
         <button type="button" data-testid="pick-whole" className={`room-chip ${value.whole_resort ? 'on' : ''}`}
           onClick={() => set({ whole_resort: !value.whole_resort, room_ids: [] })}>
-          <strong>Whole resort</strong>
-          <small>all {rooms.length} rooms · up to {rooms.reduce((a, r) => a + r.max_guests, 0)} guests</small>
+          <strong data-testid="whole-label">Whole {(brand?.property_type ?? 'Resort').toLowerCase()}</strong>
+          <small>all {rooms.length} rooms · up to {brand?.whole_property_capacity ?? rooms.reduce((a, r) => a + r.max_guests, 0)} guests</small>
         </button>
         {rooms.map((r) => (
           <button type="button" key={r.id} data-testid={`pick-room-${r.code}`}
             className={`room-chip ${value.room_ids.includes(r.id) ? 'on' : ''}`} onClick={() => toggle(r.id)}>
             <strong>{r.name}</strong>
+            {r.room_type && <small data-testid={`room-type-label-${r.code}`}>{r.room_type}{r.size_sqft ? ` · ${r.size_sqft} sq ft` : ''}</small>}
             <small>up to {r.max_guests} guests · {r.standard_guest_count ?? r.max_guests} included</small>
           </button>
         ))}
@@ -143,7 +147,9 @@ export function QuoteView({ q }: { q: Quote }) {
         </tbody>
         <tfoot>
           {q.discount && (
-            <tr data-testid="q-discount"><td colSpan={4}>Discount: {q.discount.name}{q.discount.code ? ` (${q.discount.code})` : ''}, {Number(q.discount.percent_of_stay)}% of the stay; already taken off the room amounts above</td><td className="num">−{inr(q.discount.amount)}</td><td /></tr>
+            <tr data-testid="q-discount"><td colSpan={4}>Discount: {q.discount.name}{q.discount.code ? ` (${q.discount.code})` : ''}, {Number(q.discount.percent_of_stay)}% of the stay; already taken off the room amounts above
+              {q.discount.mobile_bound && !q.discount.mobile_checked && <small data-testid="q-discount-mobile"><br />This code is for one mobile number; it is checked against the guest's verified number when the dates are held.</small>}
+              {q.discount.expires_on && <small data-testid="q-discount-expiry"><br />Code valid until {fmtDate(q.discount.expires_on)}.</small>}</td><td className="num">−{inr(q.discount.amount)}</td><td /></tr>
           )}
           <tr><td colSpan={4}>Subtotal</td><td className="num" data-testid="q-subtotal">{inr(q.subtotal)}</td><td /></tr>
           {q.tax_summary.map((t) => (

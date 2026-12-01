@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { NavLink, Route, Routes } from 'react-router-dom'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { ApiError, get } from './api'
 import { currentUser, signIn, signOut, userManager } from './auth'
-import { MeContext, can, type Me , useApi } from './ui'
+import { MeContext, type Me, useApi, useBranding } from './ui'
 import Dashboard from './pages/Dashboard'
 import Configuration from './pages/Configuration'
 import Terms from './pages/Terms'
@@ -39,12 +39,13 @@ function Callback() {
 }
 
 function Login() {
+  const brand = useBranding()
   return (
     <div className="center-screen">
       <div className="login-card">
-        <h1>Lakshmi Resort</h1>
+        <h1 data-testid="login-name">{brand?.property_name ?? 'Lakshmi Resort'}</h1>
         <p className="subtitle">Staff &amp; Admin Portal</p>
-        <p style={{ fontSize: '.9rem', color: '#5f6b6a' }}>
+        <p style={{ fontSize: '.9rem', color: 'var(--muted)' }}>
           Sign in with your resort account. Staff and administrators must complete multi-factor
           authentication (authenticator app code).
         </p>
@@ -52,7 +53,7 @@ function Login() {
           Sign in
         </button>
         <p style={{ marginTop: 18, fontSize: '.9rem' }}>
-          Guest? <a href="/book" data-testid="book-link">Book a room or the whole resort</a> (no account needed).
+          Guest? <a href="/book" data-testid="book-link">Book a room or the whole {(brand?.property_type ?? 'resort').toLowerCase()}</a> (no account needed).
         </p>
       </div>
     </div>
@@ -66,7 +67,23 @@ function WaBadge() {
   return data?.waiting ? <span className="badge bad" data-testid="wa-waiting">{data.waiting}</span> : null
 }
 
+/** CR-2: a page whose menu the administrator has removed for this user is refused (the API refuses it too). */
+function MenuGuard({ me, children }: { me: Me; children: ReactNode }) {
+  const { pathname } = useLocation()
+  const denied = me.denied_paths.find((p) => p !== '/' && pathname === p)
+  if (!denied) return <>{children}</>
+  const admin = denied.startsWith('/admin/') && !me.roles.includes('ADMIN')
+  return (
+    <div className="banner bad" data-testid="access-denied">
+      <strong>Access denied (HTTP 403).</strong>{' '}
+      {admin ? 'Administrator role required. ' : ''}You do not have access to this page. The administrator can give
+      access in User access configuration.
+    </div>
+  )
+}
+
 export default function App() {
+  const brand = useBranding()
   const [me, setMe] = useState<Me | null>(null)
   const [state, setState] = useState<'loading' | 'anon' | 'ready' | 'error'>('loading')
   const [err, setErr] = useState('')
@@ -102,54 +119,22 @@ export default function App() {
   if (state === 'anon') return <Login />
   if (state === 'error' || !me) return <div className="banner bad">Cannot reach the API: {err}</div>
 
-  const admin = me.roles.includes('ADMIN')
   return (
     <MeContext.Provider value={me}>
       <div className="shell">
-        <nav className="sidebar">
+        <nav className="sidebar" data-testid="sidebar">
           <div className="brand">
-            Lakshmi Resort<small>Booking Management · Phase 8</small>
+            <span data-testid="brand-name">{brand?.property_name ?? 'Lakshmi Resort'}</span><small>Booking Management · Version 1.1</small>
           </div>
-          <NavLink to="/" end>Dashboard</NavLink>
-          <NavLink to="/house-rules">House rules</NavLink>
-          {can(me, 'occupancy.check') && <NavLink to="/occupancy">Occupancy &amp; ages</NavLink>}
-          {can(me, 'booking.view_all') && (
-            <>
-              <div className="nav-group">Bookings</div>
-              {can(me, 'booking.check_in_out') && <NavLink to="/front-desk">Front desk</NavLink>}
-              {can(me, 'enquiry.manage') && <NavLink to="/enquiries">Enquiries</NavLink>}
-              {can(me, 'enquiry.manage') && <NavLink to="/whatsapp">WhatsApp inbox <WaBadge /></NavLink>}
-              <NavLink to="/availability">Availability</NavLink>
-              {can(me, 'booking.create_on_behalf') && <NavLink to="/new-booking">New phone booking</NavLink>}
-              <NavLink to="/bookings">Bookings &amp; holds</NavLink>
-              <NavLink to="/requests">Guest requests</NavLink>
-              {can(me, 'date_block.manage') && <NavLink to="/date-blocks">Date blocks</NavLink>}
-              <div className="nav-group">Payments</div>
-              {can(me, 'payment_link.manage') && <NavLink to="/payment-links">Payment links</NavLink>}
-              {can(me, 'payment.verify_offline') && <NavLink to="/offline-payments">Offline payments</NavLink>}
-              {can(me, 'finance.reconcile') && <NavLink to="/reconciliation">Reconciliation</NavLink>}
-              {can(me, 'reports.view') && <NavLink to="/reports">Reports</NavLink>}
-              {can(me, 'reports.view') && <NavLink to="/kitchen-sheet">Kitchen meal sheet</NavLink>}
-            </>
-          )}
-          {admin && (
-            <>
-              <div className="nav-group">Administration</div>
-              <NavLink to="/admin/configuration">Resort configuration</NavLink>
-              <NavLink to="/admin/pricing">Rooms &amp; pricing</NavLink>
-              <NavLink to="/admin/food">Food menu</NavLink>
-              <NavLink to="/admin/chatbot">Chatbot &amp; messages</NavLink>
-              <NavLink to="/admin/discounts">Discounts</NavLink>
-              <NavLink to="/admin/privacy">Privacy &amp; retention</NavLink>
-              <NavLink to="/admin/health">System health</NavLink>
-              <NavLink to="/admin/cancellation-policy">Cancellation policy</NavLink>
-              <NavLink to="/admin/terms">Terms &amp; house rules</NavLink>
-              <NavLink to="/admin/access">Users, roles &amp; permissions</NavLink>
-              <NavLink to="/admin/audit">Audit log</NavLink>
-              <NavLink to="/admin/refunds">Refund approvals</NavLink>
-              <NavLink to="/admin/sms-outbox">Message outbox</NavLink>
-            </>
-          )}
+          {/* CR-2: the menus come from the server's menu registry and the administrator's per-user access. */}
+          {me.menus.map((m, i) => (
+            <Fragment key={m.code}>
+              {m.group && m.group !== me.menus[i - 1]?.group && <div className="nav-group">{m.group}</div>}
+              <NavLink to={m.path} end={m.path === '/'}>
+                {m.label}{m.code === 'whatsapp' && <> <WaBadge /></>}
+              </NavLink>
+            </Fragment>
+          ))}
         </nav>
         <div className="main">
           <div className="topbar">
@@ -161,6 +146,7 @@ export default function App() {
               Sign out
             </button>
           </div>
+          <MenuGuard me={me}>
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/house-rules" element={<HouseRules />} />
@@ -196,6 +182,7 @@ export default function App() {
             <Route path="/documents/:id/print" element={<DocumentPrint />} />
             <Route path="/bookings/:reference/receipts/:paymentId" element={<ReceiptView />} />
           </Routes>
+          </MenuGuard>
         </div>
       </div>
     </MeContext.Provider>

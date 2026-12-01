@@ -38,6 +38,24 @@ class Room(Base):
     is_active: Mapped[bool]
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
+    room_type_id: Mapped[int | None] = mapped_column(ForeignKey("resort_app.room_types.id"), default=None)
+    size_sqft: Mapped[int | None] = mapped_column(default=None)
+
+
+class RoomType(Base):
+    """CR-1: a kind of room (size, persons per room); rooms of the type copy these when added."""
+    __tablename__ = "room_types"
+    __table_args__ = {"schema": "resort_app"}
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    resort_id: Mapped[int] = mapped_column(ForeignKey("resort_app.resorts.id"))
+    type_name: Mapped[str]
+    description: Mapped[str | None]
+    size_sqft: Mapped[int | None]
+    max_guests: Mapped[int]
+    standard_guest_count: Mapped[int | None]
+    is_active: Mapped[bool]
+    created_at: Mapped[datetime]
+    updated_at: Mapped[datetime]
 
 
 class Customer(Base):

@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, api, get, send } from '../api'
 import { fmtDate } from '../booking'
-import { fmtDateTime, inr } from '../ui'
+import { fmtDateTime, inr, useBranding } from '../ui'
 import { GuestRequestForm } from './Changes'
 
 type Checkout =
@@ -89,6 +89,19 @@ const STATE_TEXT: Record<string, string> = {
   REFUND_DUE: 'Refund due', REFUNDED: 'Refunded', PARTIALLY_REFUNDED: 'Partially refunded', NEEDS_REVIEW: 'Being checked by the resort',
 }
 
+/** CR-3: the resort's UPI IDs, for guests who pay the balance at the resort. */
+function UpiIds() {
+  const b = useBranding()
+  if (!b?.upi_ids.length) return null
+  return (
+    <div className="banner info" data-testid="guest-upi">
+      <strong>Paying the balance at the resort?</strong> Pay by UPI to {b.upi_ids.length === 1 ? 'this ID' : 'any of these IDs'} and show the
+      payment at the desk:
+      <ul style={{ margin: '6px 0 0' }}>{b.upi_ids.map((u) => <li key={u.upi_id}><span className="mono">{u.upi_id}</span>{u.label ? ` (${u.label})` : ''}</li>)}</ul>
+    </div>
+  )
+}
+
 export function BookingStatusView({ reference }: { reference: string }) {
   const token = sessionStorage.getItem('guest_token')
   const [s, setS] = useState<Status | null>(null)
@@ -144,6 +157,7 @@ export function BookingStatusView({ reference }: { reference: string }) {
           <p className="subtitle">The tax invoice is issued at check-out.</p>
         </>
       )}
+      {pd && Number(pd.amount_due) > 0 && s.status === 'CONFIRMED' && <UpiIds />}
       {token && s.status === 'CONFIRMED' && <GuestRequestForm reference={s.reference} token={token} />}
       <p><a href="/book">Make another booking</a></p>
     </div>

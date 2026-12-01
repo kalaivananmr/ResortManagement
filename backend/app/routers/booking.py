@@ -38,6 +38,7 @@ class StayIn(BaseModel):
     child_ages: list[int] = Field(default_factory=list, max_length=50)
     food: list[FoodIn] = Field(default_factory=list, max_length=200)    # meal choices (A8.3)
     promo_code: str | None = Field(default=None, max_length=40)        # D-34
+    mobile: str | None = Field(default=None, max_length=20)            # CR-4: checks a code issued for one number
 
     def to_request(self) -> StayRequest:
         for a in self.child_ages:
@@ -45,7 +46,8 @@ class StayIn(BaseModel):
                 raise HTTPException(422, "Child ages must be between 0 and 17")
         return StayRequest(check_in=self.check_in, check_out=self.check_out, adults=self.adults,
                            child_ages=self.child_ages, room_ids=self.room_ids, whole_resort=self.whole_resort,
-                           food=self.food, promo_code=self.promo_code)
+                           food=self.food, promo_code=self.promo_code,
+                           customer_mobile=otp.normalise_mobile(self.mobile) if self.mobile and self.mobile.strip() else None)
 
 
 class OtpRequestIn(BaseModel):
@@ -69,8 +71,12 @@ def otp_verify(body: OtpVerifyIn, db: Session = Depends(get_db)):
 
 @router.get("/rooms")
 def rooms(db: Session = Depends(get_db)):
+    from app.models_booking import RoomType
+    resort = get_resort(db)
+    types = {t.id: t.type_name for t in db.scalars(select(RoomType).where(RoomType.resort_id == resort.id))}
     return [{"id": r.id, "code": r.room_code, "name": r.room_name, "max_guests": r.max_guests,
-             "standard_guest_count": r.standard_guest_count} for r in active_rooms(db, get_resort(db).id)]
+             "standard_guest_count": r.standard_guest_count, "room_type": types.get(r.room_type_id),
+             "size_sqft": r.size_sqft} for r in active_rooms(db, resort.id)]
 
 
 @router.get("/availability")

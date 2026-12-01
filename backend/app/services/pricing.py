@@ -153,6 +153,7 @@ class StayRequest:
     discount_rule_id: int | None = None             # re-pricing a booking: keep its discount rule
     manual_discount_percent: Decimal | None = None  # D-34: staff manual discount (capped by configuration)
     manual_discount_reason: str | None = None
+    customer_mobile: str | None = None              # CR-4: a promo code for one number is checked against it
 
 
 def active_rooms(db: Session, resort_id: int) -> list[Room]:
@@ -206,7 +207,8 @@ def extra_guests(cfg: ResortConfiguration, g: dict, standard: int) -> tuple[int,
 
 
 def validate_stay(db: Session, resort: Resort, cfg: ResortConfiguration, req: StayRequest,
-                  rooms: list[Room], g: dict, errors: list[str], booking_window: bool = True) -> None:
+                  rooms: list[Room], g: dict, errors: list[str], booking_window: bool = True,
+                  whole: bool = False) -> None:
     if req.check_out <= req.check_in:
         raise HTTPException(422, {"message": "Check-out date must be after the check-in date",
                                   "errors": ["Check-out date must be after the check-in date"]})
@@ -225,10 +227,16 @@ def validate_stay(db: Session, resort: Resort, cfg: ResortConfiguration, req: St
         errors.append(f"Maximum stay is {cfg.max_nights} night(s)")
     if g["adults"] < 1:
         errors.append("At least one adult is required")
-    capacity = sum(r.max_guests for r in rooms)
-    if g["total"] > capacity:
-        names = ", ".join(r.room_name for r in rooms)
-        errors.append(f"Total guests {g['total']} exceeds the {capacity} guests that {names} can hold")
+    if whole and resort.whole_property_capacity:
+        # CR-1: the administrator's capacity for the whole property replaces the sum of the rooms.
+        if g["total"] > resort.whole_property_capacity:
+            errors.append(f"Total guests {g['total']} exceeds the {resort.whole_property_capacity} guests that the "
+                          f"whole {resort.property_type.lower()} can hold")
+    else:
+        capacity = sum(r.max_guests for r in rooms)
+        if g["total"] > capacity:
+            names = ", ".join(r.room_name for r in rooms)
+            errors.append(f"Total guests {g['total']} exceeds the {capacity} guests that {names} can hold")
     if g["total"] > cfg.max_total_guests:
         errors.append(f"Total guests {g['total']} exceeds the maximum of {cfg.max_total_guests}")
     if cfg.max_adults is not None and g["adults"] > cfg.max_adults:
@@ -295,7 +303,7 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
     rooms, whole = resolve_rooms(db, resort.id, req)
     g = classify_guests(cfg, req.adults, req.child_ages)
     errors: list[str] = []
-    validate_stay(db, resort, cfg, req, rooms, g, errors, booking_window)
+    validate_stay(db, resort, cfg, req, rooms, g, errors, booking_window, whole=whole)
 
     pl = PriceList(db, resort.id, as_of)
     tax_rules = list(db.scalars(select(TaxRule).where(TaxRule.resort_id == resort.id)))
@@ -316,7 +324,7 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
         if package is not None:
             standard = whole_std
             min_nights_needed = max(min_nights_needed, package.min_nights or 0)
-            night_lines.append(_line(night, "WHOLE_RESORT_NIGHT", f"Whole resort – {describe_rule(package, pl.special_for(package))}",
+            night_lines.append(_line(night, "WHOLE_RESORT_NIGHT", f"Whole {resort.property_type.lower()} – {describe_rule(package, pl.special_for(package))}",
                                      None, 1, package.nightly_rate, package.id))
         else:
             standard = rooms_std
@@ -357,7 +365,8 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
     from app.services.discounts import choose as choose_discount
     discount = choose_discount(db, resort.id, cfg, check_in=req.check_in, nights=len(nights), stay_value=stay_value,
                                promo_code=req.promo_code, rule_id=req.discount_rule_id,
-                               manual_percent=req.manual_discount_percent, errors=errors)
+                               manual_percent=req.manual_discount_percent, errors=errors,
+                               mobile=req.customer_mobile, today=_local_now(resort).date())
     all_stay_lines = [ln for _, nl, _ in per_night for ln in nl]
     for ln in all_stay_lines:
         ln["discount_amount"] = Decimal(0)
