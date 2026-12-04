@@ -73,7 +73,7 @@ test('every administrator screen: no overlaps or spill-over', async ({ page }) =
   // A booking detail screen too (reached from the list, not the menu).
   await page.goto('/bookings')
   await page.waitForLoadState('networkidle')
-  const first = await page.locator('a[href^="/bookings/"]').first().getAttribute('href').catch(() => null)
+  const first = await page.locator('a[href^="/bookings/"]').first().getAttribute('href', { timeout: 5000 }).catch(() => null)
   if (first) links.push({ href: first, name: 'Booking detail' })
 
   const report: Record<string, Issue[]> = {}

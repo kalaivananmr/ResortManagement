@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, send } from '../api'
 import { ErrorPanel, Page, useApi } from '../ui'
+import RoomsVilla from './RoomsVilla'
 import { applyBrand, contrastWithWhite, DEFAULT_BRAND, hexToRgb, rememberBrand, rgbToHex, type Rgb } from '../theme'
 
 type Kind = 'int' | 'money' | 'time' | 'bool' | 'select' | 'text'
@@ -237,6 +238,7 @@ export default function Configuration() {
         </div>
       </div>
 
+      <RoomsVilla separately={Boolean(form.rooms_bookable_separately)} />
       <BrandColour />
       <PropertyDetails />
       <div className="panel">

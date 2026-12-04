@@ -255,6 +255,26 @@ def balance_link(reference: str, body: LinkIn, db: Session = Depends(get_db),
     return {"id": link.id, "url": link.short_url, "amount": link.amount, "expires_at": link.expires_at}
 
 
+class UpiQrIn(BaseModel):
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+
+
+@router.get("/bookings/{reference}/upi-qr")
+def upi_qr(reference: str, amount: Decimal | None = Query(default=None, gt=0), db: Session = Depends(get_db),
+           _: CurrentUser = Depends(require_permission("payment_link.manage"))):
+    """4 Dec 2026: QR code for the amount to pay, from the resort's main UPI ID (shown to staff)."""
+    from app.services import upi_qr as uq
+    return uq.for_booking(db, get_resort(db), _booking(db, reference), amount)
+
+
+@router.post("/bookings/{reference}/upi-qr/send")
+def send_upi_qr(reference: str, body: UpiQrIn, db: Session = Depends(get_db),
+                user: CurrentUser = Depends(require_permission("payment_link.manage"))):
+    """Send the QR code to the guest on WhatsApp (inside the 24-hour window)."""
+    from app.services import upi_qr as uq
+    return uq.send(db, get_resort(db), _booking(db, reference), body.amount, user.user_id)
+
+
 @router.get("/payment-links")
 def open_links(db: Session = Depends(get_db), _: CurrentUser = Depends(require_permission("payment_link.manage"))):
     """A6.5: staff see all open payment links and their expiry times."""

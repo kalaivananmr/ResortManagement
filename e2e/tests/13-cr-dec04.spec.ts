@@ -6,6 +6,8 @@ import { login, setAges, shot } from './helpers'
 // CR-6 room split by configuration: with "Rooms can be booked separately" off, guests book the whole villa only;
 // CR-7 the advance is a flat amount or a percentage of the total;
 // CR-8 one age box per guest (add / remove) on the occupancy page and the booking form.
+// Second round: rooms and their capacity, and the whole villa's capacity and total rent, on Resort configuration;
+// form fields in a row line up even when a label wraps.
 
 const iso = (d: Date) => d.toLocaleDateString('en-CA')
 const todayIST = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
@@ -79,5 +81,95 @@ test.describe.serial('Change requests of 4 Dec 2026', () => {
     await expect(page.getByTestId('adult-count')).toHaveText('3')                   // 33, 13, 70
     await expect(page.getByTestId('child-count')).toHaveText('2')                   // 12, 6
     await shot(page, 'CR8-a-occupancy-one-age-box-per-guest')
+  })
+
+  test('E2E-CR9-01 configuration: add a room with its capacity, whole-villa capacity and total rent per night', async ({ page }) => {
+    await login(page, 'admin1')
+    await page.getByRole('link', { name: 'Resort configuration' }).click()
+    const panel = page.getByTestId('rooms-villa')
+    await expect(panel).toContainText('Rooms and whole')
+    await expect(page.getByTestId('cfg-rooms-table')).toContainText('R1')
+    // Total rent for the whole villa (seeded package rates) is shown and can be changed.
+    await expect(page.getByTestId('cfg-rent-tonight')).toBeVisible()
+    const weekday = page.getByTestId('cfg-rent-WEEKDAY')
+    await expect(weekday).toContainText('Sunday to Thursday nights')
+    const rate = weekday.locator('input')
+    const before = await rate.inputValue()
+    await rate.fill('12000')
+    await weekday.getByRole('button', { name: 'Save' }).click()
+    await expect(page.getByTestId('rooms-villa-message')).toContainText('changed to ₹12,000')
+    await panel.scrollIntoViewIfNeeded()
+    await shot(page, 'CR9-a-rooms-and-whole-villa-rent')
+    // Add a room with its capacity, then take it out of use again (later runs start from the seed).
+    const code = (await page.getByTestId('cfg-room-new').locator('td').first().innerText()).trim()
+    await page.getByTestId('cfg-room-new-name').fill('Garden room')
+    await page.getByTestId('cfg-room-new-max').fill('2')
+    await page.getByTestId('cfg-room-add').click()
+    await expect(page.getByTestId('rooms-villa-message')).toContainText('Room Garden room added')
+    const row = page.getByTestId(`cfg-room-${code}`)
+    await expect(page.getByTestId(`cfg-room-max-${code}`)).toHaveValue('2')
+    await shot(page, 'CR9-b-room-added-with-capacity')
+    await row.locator('input[type=checkbox]').uncheck()
+    await row.getByRole('button', { name: 'Save' }).click()
+    await expect(page.getByTestId('rooms-villa-message')).toContainText('Garden room saved')
+    const w2 = page.getByTestId('cfg-rent-WEEKDAY')
+    await w2.locator('input').fill(before)
+    await w2.getByRole('button', { name: 'Save' }).click()
+    await expect(page.getByTestId('rooms-villa-message')).toContainText('changed to')
+  })
+
+  test('E2E-CR10-01 form fields in one row line up even when a label wraps onto two lines', async ({ page }) => {
+    await login(page, 'admin1')
+    for (const link of ['Resort configuration', 'Rooms & pricing']) {
+      await page.getByRole('link', { name: link }).click()
+      await page.locator('.grid > .field').first().waitFor()
+      const boxes = await page.locator('.grid > .field').evaluateAll((els) => els.map((el) => {
+        const f = el.getBoundingClientRect()
+        const input = el.querySelector('input:not([type=checkbox]), select')
+        return input ? { grid: Array.from(document.querySelectorAll('.grid')).indexOf(el.parentElement as Element), top: Math.round(f.top),
+          inputTop: Math.round(input.getBoundingClientRect().top) } : null
+      }).filter(Boolean) as { grid: number; top: number; inputTop: number }[])
+      const rows = new Map<string, number[]>()
+      for (const b of boxes) rows.set(`${b.grid}:${b.top}`, [...(rows.get(`${b.grid}:${b.top}`) ?? []), b.inputTop])
+      for (const [key, tops] of rows) expect(Math.max(...tops) - Math.min(...tops), `inputs of row ${key} on ${link}`).toBeLessThanOrEqual(1)
+    }
+    await page.getByRole('link', { name: 'Resort configuration' }).click()
+    await page.getByTestId('cfg-advance_amount').scrollIntoViewIfNeeded()
+    await shot(page, 'CR10-a-payments-row-aligned')
+  })
+
+  test('E2E-QR-01 staff make a UPI QR code from the main UPI ID and send it to the guest on WhatsApp', async ({ page }) => {
+    const API = 'http://localhost:8010'
+    configSql(`UPDATE resort_app.resorts SET upi_ids = '[{"upi_id": "lakshmiresort@okhdfc", "label": "Main"}, {"upi_id": "second@ybl", "label": null}]'::jsonb`)
+    // A guest holds the dates (verified by OTP), as on the booking page.
+    const mobile = `98463${String(Date.now()).slice(-5)}`
+    const otp = await (await page.request.post(`${API}/api/auth/otp/request`, { data: { mobile } })).json()
+    const token = (await (await page.request.post(`${API}/api/auth/otp/verify`, { data: { mobile, code: otp.dev_code } })).json()).guest_token
+    const rooms = (await (await page.request.get(`${API}/api/rooms`)).json()) as { id: number; code: string }[]
+    const ci = day(12, 4)
+    const hold = await page.request.post(`${API}/api/holds`, { headers: { 'X-Guest-Token': token }, data: {
+      check_in: ci, check_out: plus(ci, 1), room_ids: [rooms.find((r) => r.code === 'R3')!.id], whole_resort: false,
+      adults: 2, child_ages: [], full_name: 'QR Guest', accept_terms: true } })
+    expect(hold.status()).toBe(201)
+    const ref = (await hold.json()).reference as string
+
+    await login(page, 'reservations1')
+    await page.goto(`/bookings/${ref}`)
+    const panel = page.getByTestId('upi-qr')
+    await expect(panel.getByTestId('upi-qr-image')).toBeVisible()
+    await expect(panel.getByTestId('upi-qr-upi-id')).toContainText('lakshmiresort@okhdfc')
+    await expect(panel.getByTestId('upi-qr-window-note')).toBeVisible()
+    await panel.getByTestId('upi-qr-send').click()
+    await expect(panel.getByTestId('upi-qr-message')).toContainText('24 hours')
+    // The guest writes on WhatsApp; now the QR code can be sent.
+    await page.request.post(`${API}/api/sim-whatsapp/send`, { data: { mobile, name: 'QR Guest', text: 'Hello' } })
+    await page.reload()
+    await panel.getByTestId('upi-qr-amount').fill('500')
+    await panel.getByTestId('upi-qr-make').click()
+    await expect(panel.getByTestId('upi-qr-shown-amount')).toHaveText('₹500')
+    await panel.getByTestId('upi-qr-send').click()
+    await expect(panel.getByTestId('upi-qr-message')).toContainText('QR code for ₹500 sent to')
+    await panel.scrollIntoViewIfNeeded()
+    await shot(page, 'QR-a-staff-upi-qr-sent-on-whatsapp')
   })
 })

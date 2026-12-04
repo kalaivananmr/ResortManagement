@@ -1,5 +1,5 @@
 // Shared booking UI: stay form (dates, rooms, guests) and the itemised price breakdown (A9.2).
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { get } from './api'
 import { inr, useBranding } from './ui'
 
@@ -77,14 +77,21 @@ export function AgeList({ value, onChange, testPrefix, noun, addLabel }: {
   value: number[]; onChange: (ages: number[]) => void; testPrefix: string; noun: string; addLabel: string
 }) {
   const [rows, setRows] = useState<string[]>(() => value.map(String))
+  // The ages this list last reported. Only a different value from outside (an enquiry or a booking link) resets the
+  // boxes; the list's own edits never do, however fast they come.
+  const reported = useRef(JSON.stringify(value))
   useEffect(() => {
-    // Follow a value set from outside (an enquiry or a booking link), but keep boxes the user is still filling in.
-    const shown = rows.filter((r) => r.trim() !== '').map(Number)
-    if (JSON.stringify(shown) !== JSON.stringify(value)) setRows(value.map(String))
-  }, [value]) // eslint-disable-line react-hooks/exhaustive-deps
+    const v = JSON.stringify(value)
+    if (v !== reported.current) {
+      reported.current = v
+      setRows(value.map(String))
+    }
+  }, [value])
   const emit = (next: string[]) => {
+    const ages = next.filter((r) => r.trim() !== '').map(Number)
+    reported.current = JSON.stringify(ages)
     setRows(next)
-    onChange(next.filter((r) => r.trim() !== '').map(Number))
+    onChange(ages)
   }
   return (
     <div className="age-list" data-testid={`${testPrefix}-list`}>

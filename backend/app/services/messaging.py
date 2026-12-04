@@ -65,6 +65,9 @@ class WhatsAppSimulator:
     def send_template(self, to: str, template: str, params: list[str]) -> str:
         return f"wamid.SIM{uuid.uuid4().hex[:20]}"
 
+    def send_image(self, to: str, png: bytes, caption: str, filename: str) -> str:
+        return f"wamid.SIM{uuid.uuid4().hex[:20]}"
+
 
 class MetaCloudSender:  # pragma: no cover - needs the resort's Meta Business account (item 11)
     """Meta WhatsApp Cloud API: POST /{phone-number-id}/messages with the system-user access token."""
@@ -86,6 +89,17 @@ class MetaCloudSender:  # pragma: no cover - needs the resort's Meta Business ac
                            "template": {"name": template, "language": {"code": "en"},
                                         "components": [{"type": "body", "parameters": [
                                             {"type": "text", "text": str(p)[:1000]} for p in params]}]}})
+
+    def send_image(self, to: str, png: bytes, caption: str, filename: str) -> str:
+        """Upload the picture to WhatsApp (POST /{phone-number-id}/media), then send it with a caption."""
+        import httpx
+        base = f"https://graph.facebook.com/{settings.whatsapp_api_version}/{settings.whatsapp_phone_number_id}"
+        r = httpx.post(f"{base}/media", headers={"Authorization": f"Bearer {settings.whatsapp_access_token}"},
+                       data={"messaging_product": "whatsapp", "type": "image/png"},
+                       files={"file": (filename, png, "image/png")}, timeout=30)
+        r.raise_for_status()
+        return self._post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "image",
+                           "image": {"id": r.json()["id"], "caption": caption[:1024]}})
 
 
 def whatsapp_sender():

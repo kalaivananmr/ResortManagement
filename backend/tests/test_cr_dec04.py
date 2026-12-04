@@ -137,3 +137,74 @@ def test_cr7_04_percentage_must_be_between_0_and_100(client, h):
         assert r.status_code == 200, r.text
     finally:
         client.put(f"/api/admin/configuration/{cur['id']}", json=body, headers=h["admin1"])
+
+
+# ================================================================ UPI QR code for a booking (second round)
+
+@pytest.fixture()
+def upi_ids():
+    before = sql("SELECT upi_ids::text FROM resort_app.resorts").scalar()
+    sql("""UPDATE resort_app.resorts SET upi_ids = '[{"upi_id": "lakshmiresort@okhdfc", "label": "Main"},
+           {"upi_id": "second@ybl", "label": null}]'::jsonb""")
+    yield
+    sql("UPDATE resort_app.resorts SET upi_ids = CAST(:v AS jsonb)", v=before)
+
+
+def _held_booking(client, R, weeks):
+    from tests.booking_helpers import guest_token, hold
+    token, mobile = guest_token(client)
+    r = hold(client, stay(night(TUE, weeks), rooms=(R["R3"],)), token)
+    assert r.status_code == 201, r.text
+    return r.json()["reference"], mobile
+
+
+def test_qr_01_made_from_the_main_upi_id_for_the_advance(client, h, R, upi_ids):
+    import base64
+    from urllib.parse import parse_qs, urlparse
+    with config(rooms_bookable_separately=True):
+        ref, _ = _held_booking(client, R, 199)
+    r = client.get(f"/api/staff/bookings/{ref}/upi-qr", headers=h["reservations1"])
+    assert r.status_code == 200, r.text
+    q = r.json()
+    assert q["upi_id"] == "lakshmiresort@okhdfc"                       # the first (main) UPI ID
+    assert base64.b64decode(q["qr_png_base64"])[:8] == b"\x89PNG\r\n\x1a\n"
+    link = urlparse(q["upi_link"])
+    assert link.scheme == "upi" and link.netloc == "pay"
+    p = {k: v[0] for k, v in parse_qs(link.query).items()}
+    assert p["pa"] == "lakshmiresort@okhdfc" and p["cu"] == "INR" and p["tn"] == f"Booking {ref}"
+    assert D(p["am"]) == D(str(q["amount"])) == D(str(q["default_amount"]))   # a held booking pays its advance
+    # Staff can choose another amount, but not more than is due.
+    r = client.get(f"/api/staff/bookings/{ref}/upi-qr?amount=500", headers=h["reservations1"])
+    assert "am=500.00" in r.json()["upi_link"]
+    assert client.get(f"/api/staff/bookings/{ref}/upi-qr?amount=99999999", headers=h["reservations1"]).status_code == 422
+    # Guests cannot use the staff endpoint.
+    assert client.get(f"/api/staff/bookings/{ref}/upi-qr", headers=h["guest1"]).status_code == 403
+
+
+def test_qr_02_needs_a_upi_id(client, h, R):
+    before = sql("SELECT upi_ids::text FROM resort_app.resorts").scalar()
+    sql("UPDATE resort_app.resorts SET upi_ids = '[]'::jsonb")
+    try:
+        with config(rooms_bookable_separately=True):
+            ref, _ = _held_booking(client, R, 200)
+        r = client.get(f"/api/staff/bookings/{ref}/upi-qr", headers=h["reservations1"])
+        assert r.status_code == 409 and "No UPI ID is set" in r.text
+    finally:
+        sql("UPDATE resort_app.resorts SET upi_ids = CAST(:v AS jsonb)", v=before)
+
+
+def test_qr_03_sent_on_whatsapp_only_inside_the_24_hour_window(client, h, R, upi_ids):
+    with config(rooms_bookable_separately=True):
+        ref, mobile = _held_booking(client, R, 201)
+    r = client.post(f"/api/staff/bookings/{ref}/upi-qr/send", json={}, headers=h["reservations1"])
+    assert r.status_code == 409 and "24 hours" in r.text
+    # The guest writes to the resort on WhatsApp: the window opens and the QR code can be sent.
+    assert client.post("/api/sim-whatsapp/send", json={"mobile": mobile, "name": "Test Guest", "text": "Hi"}).status_code == 200
+    r = client.post(f"/api/staff/bookings/{ref}/upi-qr/send", json={}, headers=h["reservations1"])
+    assert r.status_code == 200, r.text
+    row = sql("SELECT message_type, sender, message_text FROM resort_app.whatsapp_messages "
+              "WHERE provider_message_id = :m", m=r.json()["message_id"]).one()
+    assert row.message_type == "image" and row.sender == "STAFF"
+    assert ref in row.message_text and "lakshmiresort@okhdfc" in row.message_text
+    assert sql("SELECT count(*) FROM resort_app.audit_logs WHERE action = 'UPI_QR_SENT' AND entity_id = :r",
+               r=ref).scalar() == 1

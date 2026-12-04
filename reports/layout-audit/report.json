@@ -4,7 +4,7 @@
   "Occupancy & ages (/occupancy)": [],
   "Front desk (/front-desk)": [],
   "Enquiries (/enquiries)": [],
-  "WhatsApp inbox (/whatsapp)": [],
+  "WhatsApp inbox 1 (/whatsapp)": [],
   "Availability (/availability)": [],
   "New phone booking (/new-booking)": [],
   "Bookings & holds (/bookings)": [],
@@ -28,5 +28,5 @@
   "Audit log (/admin/audit)": [],
   "Refund approvals (/admin/refunds)": [],
   "Message outbox (/admin/sms-outbox)": [],
-  "Booking detail (/bookings/LR-FL4KNUCQ)": []
+  "Booking detail (/bookings/LR-FKZOFT4Z)": []
 }

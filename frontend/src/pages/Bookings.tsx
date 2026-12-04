@@ -8,6 +8,7 @@ import { AmendmentList, CancelPanel, DateChangePanel } from './Changes'
 import { OperationsPanel } from './Operations'
 import { MealsPanel } from './Food'
 import { WalkInPayment } from './Phase8'
+import { UpiQrPanel } from './UpiQr'
 
 type Row = {
   reference: string; status: string; channel: string; check_in: string; check_out: string; guest_count: number
@@ -119,6 +120,7 @@ export function BookingDetail() {
       </div>
       {data.status === 'CANCELLED' && <div className="banner warn" data-testid="cancelled-banner">Cancelled {data.cancelled_by === 'RESORT' ? 'by the resort' : 'at the guest\'s request'}: {data.cancellation_reason}</div>}
       <PaymentPanel reference={data.reference} status={data.status} pd={data.payment_detail} docs={data.documents} checkOut={data.check_out} reload={reload} />
+      <UpiQrPanel reference={data.reference} status={data.status} />
       {data.status === 'PENDING_PAYMENT' && (data as unknown as { channel: string }).channel === 'WALK_IN' && (
         <WalkInPayment reference={data.reference} advance={Number(p.non_refundable ?? 0)} total={Number(p.total)} reload={reload} />
       )}

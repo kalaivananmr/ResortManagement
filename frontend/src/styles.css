@@ -55,6 +55,12 @@ h3 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--brand); text-transform
 label.field, div.field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
 label.field span.lbl, div.field span.lbl { color: var(--ink); font-weight: 600; }
 label.field small { color: var(--muted); font-size: .76rem; }
+/* Fields in a form grid share three rows (label, input, help) so every input in a row lines up, even when one
+   label wraps onto two lines (4 Dec 2026). Labels sit on the input; help text starts under it. */
+.grid > .field { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-gap: 4px; align-content: start; }
+.grid > .field > span.lbl { align-self: end; }
+.grid > .field > :not(.lbl) { align-self: start; }
+.grid > .field > input[type=checkbox] { justify-self: start; margin: 8px 0; }
 input, select, textarea { font: inherit; padding: 8px 10px; border: 1px solid #cfccc1; border-radius: 8px; background: #fff; color: var(--ink); }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
 textarea { width: 100%; min-height: 360px; font-family: Consolas, monospace; font-size: .85rem; }
@@ -259,3 +265,12 @@ table.ua td.ua-cell input:disabled { cursor: not-allowed; }
 .legend .ua-changed { padding: 2px 8px; border-radius: 6px; font-size: .8rem; }
 .legend > span { display: inline-flex; align-items: center; gap: 4px; font-size: .8rem; }
 button.link { background: none; border: none; color: var(--brand); padding: 0; font-size: .75rem; text-decoration: underline; cursor: pointer; font-weight: 400; }
+table.middle td { vertical-align: middle; }
+/* 4 Dec 2026: UPI QR code on the staff booking page */
+.upi-qr { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; margin-top: 14px; }
+.upi-qr img { width: 220px; height: 220px; image-rendering: pixelated; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.upi-qr .k { color: var(--muted); font-size: .8rem; margin-top: 8px; }
+.upi-qr .v { font-size: 1.35rem; font-weight: 600; }
+.upi-qr small { display: block; max-width: 420px; margin-top: 10px; color: var(--muted); }
+a.button-link { display: inline-block; border-radius: 8px; padding: 9px 16px; font-weight: 600; text-decoration: none; background: var(--brand); color: var(--brand-ink); }
+a.button-link.secondary { background: #fff; color: var(--brand); border: 1px solid var(--brand); }
