@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { login, shot } from './helpers'
+import { agesOf, login, setAges, shot } from './helpers'
 
 // Phase 2: booking engine (A5.1-A5.5, A5.7, A5.10, A5.11, A9, A9.2, A9.3, A10, A16) with the
 // decisions of 28 Nov 2026: rooms let separately or together, tax added on top, nearest Rs 10, OTP only.
@@ -31,7 +31,7 @@ async function stayForm(page: Page, ci: string, co: string, rooms: string[], adu
   await page.getByTestId('check-in').fill(ci)
   await page.getByTestId('check-out').fill(co)
   await page.getByTestId('adults').fill(String(adults))
-  await page.getByTestId('child-ages').fill(kids)
+  await setAges(page, 'child-age', agesOf(kids))
   for (const r of rooms) await page.getByTestId(r === 'WHOLE' ? 'pick-whole' : `pick-room-${r}`).click()
 }
 

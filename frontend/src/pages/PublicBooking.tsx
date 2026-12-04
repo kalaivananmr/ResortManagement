@@ -43,7 +43,7 @@ function PublicHeadText() {
   return (
     <>
       <div className="brand-lg" data-testid="public-name">{b?.property_name ?? 'Lakshmi Resort'}</div>
-      <div className="row" style={{ justifyContent: 'space-between' }}><span className="subtitle" style={{ margin: 0, color: 'var(--brand-ink-soft)' }}>Book a room, or the whole {(b?.property_type ?? 'resort').toLowerCase()}</span><a href="/my" className="head-link" data-testid="my-link">My bookings</a></div>
+      <div className="row" style={{ justifyContent: 'space-between' }}><span className="subtitle" style={{ margin: 0, color: 'var(--brand-ink-soft)' }}>{b && !b.rooms_bookable_separately ? 'Book' : 'Book a room, or'} the whole {(b?.property_type ?? 'resort').toLowerCase()}</span><a href="/my" className="head-link" data-testid="my-link">My bookings</a></div>
     </>
   )
 }

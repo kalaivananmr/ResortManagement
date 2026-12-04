@@ -309,6 +309,8 @@ def _quote(db: Session, resort: Resort, ctx: dict, s: dict, ages: list[int]) -> 
     adults = int(s["adults"])
     guests = adults + len(ages)
     rooms = active_rooms(db, resort.id)
+    if not effective_config(db, resort.id, ci).rooms_bookable_separately:
+        s = {**s, "whole": True}     # CR-6: rooms are not let separately; quote the whole property
     if co <= ci:
         return Outcome(["The check-out date must be after the check-in date. Please send the dates again."], context=ctx)
     taken = {c["room_id"] for c in inventory.conflicts(db, resort.id, [r.id for r in rooms], ci, co)}

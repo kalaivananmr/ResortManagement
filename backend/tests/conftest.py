@@ -58,7 +58,8 @@ def seed_state():
     # booking window (120 days) is checked by its own test; widen it for the rest of the session.
     with create_engine(settings.migration_database_url).begin() as c:
         c.execute(text("UPDATE resort_app.resort_configuration SET max_advance_booking_days = 1500, otp_requests_per_ip_per_hour = 1000, holds_per_ip_per_hour = NULL, "
-                       "date_change_horizon_value = 36, date_change_horizon_unit = 'MONTHS'"))
+                       "date_change_horizon_value = 36, date_change_horizon_unit = 'MONTHS', "
+                       "rooms_bookable_separately = TRUE"))   # CR-6: most tests book single rooms
 
 
 @pytest.fixture(scope="session")

@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type Page } from '@playwright/test'
-import { login, shot } from './helpers'
+import { login, setAges, shot } from './helpers'
 
 // Version 1.1 change requests (1 Dec 2026):
 // CR-1 room types (size, persons per room, number of rooms) and the whole property's type and capacity;
@@ -93,12 +93,12 @@ test.describe.serial('Version 1.1 change requests', () => {
     await g.getByTestId('check-in').fill(day(1, 5))
     await g.getByTestId('check-out').fill(plus(day(1, 5), 1))
     await g.getByTestId('adults').fill('10')
-    await g.getByTestId('child-ages').fill('6')
+    await setAges(g, 'child-age', [6])
     await g.getByTestId('pick-whole').click()
     await g.getByTestId('get-quote').click()
     await expect(g.getByTestId('booking-error')).toContainText('exceeds the 10 guests that the whole villa can hold')
     await shot(g, 'V11-CR1-d-guest-whole-villa-capacity', true)
-    await g.getByTestId('child-ages').fill('')
+    await setAges(g, 'child-age', [])
     await g.getByTestId('get-quote').click()
     await expect(g.getByTestId('quote-lines')).toContainText('Whole villa –')
     await g.close()

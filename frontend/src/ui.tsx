@@ -18,6 +18,8 @@ export type MenuItem = { code: string; label: string; group: string; path: strin
 /** CR-1 / CR-3: property name, type, whole-property capacity and UPI IDs (public, no sign-in). */
 export type Branding = {
   brand_color: string; property_name: string; property_type: string; whole_property_capacity: number
+  /** CR-6: false = rooms are not let separately; every booking is for the whole property. */
+  rooms_bookable_separately: boolean
   address: string | null; gstin: string | null; upi_ids: { upi_id: string; label: string | null }[]
 }
 let brandingPromise: Promise<Branding> | null = null

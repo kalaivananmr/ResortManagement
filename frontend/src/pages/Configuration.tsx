@@ -16,6 +16,7 @@ const SECTIONS: { title: string; fields: F[] }[] = [
       { key: 'min_total_guests', label: 'Minimum total guests', kind: 'int' },
       { key: 'standard_guest_count', label: 'Whole-resort standard occupancy', kind: 'int', help: 'Guests included in the whole-resort rate. Empty = sum of the rooms (set per room under Rooms & pricing)' },
       { key: 'child_max_age', label: 'Child maximum age (years)', kind: 'int', required: true, help: 'Age ≤ this is a child; older is an adult' },
+      { key: 'rooms_bookable_separately', label: 'Rooms can be booked separately', kind: 'bool', help: 'Off = guests and staff book the whole villa only. On = each room can be booked on its own or together' },
     ],
   },
   {
@@ -39,7 +40,8 @@ const SECTIONS: { title: string; fields: F[] }[] = [
   {
     title: 'Payments (A6)',
     fields: [
-      { key: 'advance_amount', label: 'Advance amount (₹, non-refundable)', kind: 'money', required: true },
+      { key: 'advance_type', label: 'Advance type', kind: 'select', options: ['FLAT', 'PERCENT'], required: true, help: 'FLAT = a fixed ₹ amount; PERCENT = a share of the total payable' },
+      { key: 'advance_amount', label: 'Advance value (₹ if flat, % if percent; non-refundable)', kind: 'money', required: true, help: 'e.g. 1000 with FLAT, or 50 with PERCENT for half the total' },
       { key: 'payment_link_validity_minutes', label: 'Payment link validity (minutes)', kind: 'int', help: 'Allowed 15 – 1440 (1 day)' },
       { key: 'balance_deadline_type', label: 'Balance due', kind: 'select', options: ['HOURS_BEFORE_CHECKIN', 'DAYS_BEFORE_CHECKIN', 'AT_CHECK_OUT', 'IMMEDIATE'], help: 'Decided (item 3): before check-in or at check-out; unpaid = pending bill' },
       { key: 'balance_deadline_value', label: 'Hours / days before check-in', kind: 'int' },

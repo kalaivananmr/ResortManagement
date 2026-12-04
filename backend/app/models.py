@@ -46,6 +46,8 @@ class ResortConfiguration(Base):
     max_adults: Mapped[int | None]
     max_children: Mapped[int | None]
     advance_amount: Mapped[Decimal]
+    advance_type: Mapped[str] = mapped_column(default="FLAT")                    # CR-7: FLAT (₹) or PERCENT of total
+    rooms_bookable_separately: Mapped[bool] = mapped_column(default=False)     # CR-6: off = whole property only
     hold_duration_minutes: Mapped[int]
     food_selection_cutoff_hours: Mapped[int]
     currency: Mapped[str]

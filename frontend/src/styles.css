@@ -52,8 +52,8 @@ h3 { font-size: 0.95rem; margin: 18px 0 8px; color: var(--brand); text-transform
 .card .k { color: var(--muted); font-size: .8rem; }
 .card .v { font-size: 1.35rem; font-weight: 600; }
 
-label.field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
-label.field span.lbl { color: var(--ink); font-weight: 600; }
+label.field, div.field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--muted); }
+label.field span.lbl, div.field span.lbl { color: var(--ink); font-weight: 600; }
 label.field small { color: var(--muted); font-size: .76rem; }
 input, select, textarea { font: inherit; padding: 8px 10px; border: 1px solid #cfccc1; border-radius: 8px; background: #fff; color: var(--ink); }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
@@ -101,6 +101,14 @@ tr.current td { background: var(--brand-soft); }
 .room-chip { background: #fff; color: var(--ink); border: 1.5px solid var(--line); text-align: left; display: flex; flex-direction: column; gap: 2px; min-width: 170px; font-weight: 400; }
 .room-chip small { color: var(--muted); font-size: .78rem; }
 .room-chip.on { border-color: var(--brand); background: var(--brand-soft); box-shadow: inset 0 0 0 1px var(--brand); }
+/* CR-8: one age box per guest */
+.age-list { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.age-item { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px; padding: 4px 4px 4px 10px; background: #fff; }
+.age-item .age-no { font-size: .8rem; color: var(--muted); white-space: nowrap; }
+.age-item input { width: 68px; }
+.age-remove { background: transparent; color: var(--muted); padding: 4px 9px; font-size: 1.05rem; line-height: 1; }
+.age-remove:hover { color: var(--ink); background: var(--brand-soft); }
+.age-add { padding: 7px 12px; }
 .quote-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
 .quote-table tfoot td { font-weight: 600; }
 table tr.total td { font-size: 1.05rem; color: var(--brand); border-top: 2px solid var(--brand); font-weight: 700; }

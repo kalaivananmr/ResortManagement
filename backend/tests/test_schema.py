@@ -71,7 +71,8 @@ PHASE2_COLUMNS = {
                              "security_deposit_amount", "id_copy_retention_days", "late_arrival_alert_hours",
                              "food_late_change_allowed", "staff_hours_start", "staff_hours_end",
                              "chatbot_enabled", "chatbot_unanswered_limit", "personal_data_retention_years",
-                             "personal_data_retention_months", "manual_discount_max_percent"},
+                             "personal_data_retention_months", "manual_discount_max_percent",
+                             "rooms_bookable_separately", "advance_type"},   # 4 Dec 2026 CR-6, CR-7
     "data_subject_requests": {"channel", "details", "due_at", "recorded_by_user_id"},
     "booking_food_selections": {"updated_at", "updated_by_user_id"},
     "whatsapp_conversations": {"bot_context", "assigned_user_id", "handover_at", "closed_at", "updated_at"},

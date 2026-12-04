@@ -1,6 +1,8 @@
 """Pricing engine (A5.1, A9, A9.2, A9.3, A10, B6.12.6, B6.12.6a).
 
 Business decisions applied (28 Nov 2026, docs/decisions.md):
+* CR-6 (4 Dec 2026): rooms are let separately only when the configuration says so
+  (rooms_bookable_separately); otherwise every new booking is for the whole property.
 * Rooms can be rented separately or together. Each room has its own nightly rate; when every
   room is booked together a whole-resort package rate (pricing rule with room_id NULL) is used
   if one matches that night, otherwise the room rates are added up.
@@ -154,6 +156,7 @@ class StayRequest:
     manual_discount_percent: Decimal | None = None  # D-34: staff manual discount (capped by configuration)
     manual_discount_reason: str | None = None
     customer_mobile: str | None = None              # CR-4: a promo code for one number is checked against it
+    existing_rooms: bool = False                    # re-pricing a booking: keep its rooms even in whole-property mode
 
 
 def active_rooms(db: Session, resort_id: int) -> list[Room]:
@@ -161,11 +164,23 @@ def active_rooms(db: Session, resort_id: int) -> list[Room]:
                            .order_by(Room.sort_order, Room.id)))
 
 
-def resolve_rooms(db: Session, resort_id: int, req: StayRequest) -> tuple[list[Room], bool]:
+def advance_for(cfg: ResortConfiguration, total: Decimal) -> Decimal:
+    """CR-7: the advance is a flat amount, or a percentage of the total payable (rounded like the total).
+    Never more than the total."""
+    if cfg.advance_type == "PERCENT":
+        amount = round_total(total * cfg.advance_amount / 100, cfg.rounding_rule)
+    else:
+        amount = cfg.advance_amount
+    return money(min(amount, total))
+
+
+def resolve_rooms(db: Session, resort_id: int, req: StayRequest,
+                  cfg: ResortConfiguration | None = None) -> tuple[list[Room], bool]:
     rooms = active_rooms(db, resort_id)
     if not rooms:
         raise HTTPException(409, "No rooms are set up; bookings cannot be accepted")
-    if req.whole_resort:
+    # CR-6: unless the configuration lets rooms separately, every new booking is for the whole property.
+    if req.whole_resort or (cfg is not None and not cfg.rooms_bookable_separately and not req.existing_rooms):
         return rooms, True
     by_id = {r.id: r for r in rooms}
     if not req.room_ids:
@@ -300,7 +315,7 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
     if req.check_out <= req.check_in:
         validate_stay(db, resort, None, req, [], {}, [])  # raises the date error
     cfg = effective_config(db, resort.id, req.check_in)
-    rooms, whole = resolve_rooms(db, resort.id, req)
+    rooms, whole = resolve_rooms(db, resort.id, req, cfg)
     g = classify_guests(cfg, req.adults, req.child_ages)
     errors: list[str] = []
     validate_stay(db, resort, cfg, req, rooms, g, errors, booking_window, whole=whole)
@@ -417,7 +432,7 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
     tax_total = sum((ln["tax_amount"] for ln in lines), Decimal(0))
     gross = subtotal + tax_total
     total = round_total(gross, cfg.rounding_rule)
-    advance = min(cfg.advance_amount, total)
+    advance = advance_for(cfg, total)
     due_at, due_note = balance_due(resort, cfg, req.check_in)
     tax_summary: dict[tuple, dict] = {}
     for ln in lines:
@@ -446,6 +461,8 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
             "FULL": {"pay_now": total, "balance": Decimal(0), "non_refundable": advance},
         },
         "advance_amount": advance, "non_refundable_amount": advance,
+        "advance_rule": {"type": cfg.advance_type, "value": cfg.advance_amount},
+        "rooms_bookable_separately": cfg.rooms_bookable_separately,
         "balance_due_at": due_at, "balance_note": due_note,
         "configuration_id": cfg.id, "price_list_as_of": as_of, "quoted_at": quoted_at,
         "missing_rates": missing,

@@ -48,6 +48,8 @@ EDITABLE_FIELDS = [
     "staff_hours_start", "staff_hours_end", "chatbot_enabled", "chatbot_unanswered_limit",
     # Phase 8 (D-38 retention, D-34 manual discounts)
     "personal_data_retention_years", "personal_data_retention_months", "manual_discount_max_percent",
+    # Change requests of 4 Dec 2026 (CR-6 room split by configuration, CR-7 advance flat or percent)
+    "rooms_bookable_separately", "advance_type",
 ]
 
 
@@ -121,9 +123,13 @@ class ConfigValues(BaseModel):
     personal_data_retention_years: int | None = Field(default=None, ge=0, le=20)
     personal_data_retention_months: int | None = Field(default=None, ge=0, le=11)
     manual_discount_max_percent: Decimal | None = Field(default=None, gt=0, le=100)
+    rooms_bookable_separately: bool = False
+    advance_type: Literal["FLAT", "PERCENT"] = "FLAT"
 
     @model_validator(mode="after")
     def _cross_field(self):
+        if self.advance_type == "PERCENT" and not (0 < self.advance_amount <= 100):
+            raise ValueError("A percentage advance must be more than 0 and at most 100")
         if self.min_nights and self.max_nights and self.max_nights < self.min_nights:
             raise ValueError("Maximum nights must be greater than or equal to minimum nights")
         if self.min_total_guests and self.min_total_guests > self.max_total_guests:

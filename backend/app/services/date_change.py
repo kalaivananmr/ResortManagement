@@ -51,7 +51,8 @@ def _stay_request(db: Session, booking: Booking, ci: date, co: date) -> StayRequ
         AllocationRoom.allocation_id == booking.inventory_allocation_id))]
     return StayRequest(check_in=ci, check_out=co, adults=adults, child_ages=ages, room_ids=rooms,
                        whole_resort=booking.whole_resort, discount_rule_id=booking.discount_rule_id,
-                       manual_discount_percent=booking.manual_discount_percent)   # D-34: keep the discount
+                       manual_discount_percent=booking.manual_discount_percent,   # D-34: keep the discount
+                       existing_rooms=True)                                        # CR-6: keep the booked rooms
 
 
 def quote(db: Session, resort: Resort, booking: Booking, ci: date, co: date, overrides: dict | None) -> dict:

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError, api, send } from '../api'
 import { currentUser } from '../auth'
-import { StayForm, defaultStay, fmtDate, useRooms, type Stay } from '../booking'
+import { AgeList, StayForm, defaultStay, fmtDate, useRooms, type Stay } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8010'
@@ -132,7 +132,7 @@ export function OperationsPanel({ d, reload }: { d: OpsDetail; reload: () => voi
   const me = useMe()
   const { show, run } = useMsg()
   const [ded, setDed] = useState({ amount: '', reason: '' })
-  const [g, setG] = useState({ adults: String(d.guests.adults), ages: '' })
+  const [g, setG] = useState<{ adults: string; ages: number[] }>({ adults: String(d.guests.adults), ages: [] })
   const [contact, setContact] = useState({ name: d.customer.name, email: '' })
   if (!can(me, 'booking.check_in_out')) return null
   const openCopy = async (id: number) => {
@@ -170,8 +170,8 @@ export function OperationsPanel({ d, reload }: { d: OpsDetail; reload: () => voi
       {d.status === 'CONFIRMED' && can(me, 'booking.amend') && (
         <details style={{ marginTop: 12 }}><summary>Change guests or contact details</summary>
           <div className="row" style={{ marginTop: 8 }}>Adults <input style={{ width: 70 }} data-testid="cg-adults" value={g.adults} onChange={(e) => setG({ ...g, adults: e.target.value })} />
-            Children's ages <input style={{ width: 120 }} value={g.ages} onChange={(e) => setG({ ...g, ages: e.target.value })} />
-            <button className="secondary" data-testid="cg-save" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/guests`, { adults: Number(g.adults), child_ages: g.ages.split(/[\s,]+/).filter(Boolean).map(Number) }),
+            Children's ages <AgeList value={g.ages} onChange={(ages) => setG({ ...g, ages })} testPrefix="cg-age" noun="Child" addLabel="+ Add child" />
+            <button className="secondary" data-testid="cg-save" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/guests`, { adults: Number(g.adults), child_ages: g.ages }),
               (r) => `Guests changed; price difference ${inr((r as { difference: number }).difference)}.`).then(reload)}>Save guests</button></div>
           <div className="row" style={{ marginTop: 8 }}>Name <input value={contact.name} onChange={(e) => setContact({ ...contact, name: e.target.value })} /> Email <input value={contact.email} onChange={(e) => setContact({ ...contact, email: e.target.value })} />
             <button className="secondary" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/contact`, { full_name: contact.name, email: contact.email || null }), 'Contact details updated (no change to the price).').then(reload)}>Save contact</button></div>

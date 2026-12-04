@@ -50,6 +50,8 @@ CONFIG_V1 = dict(
     check_in_time=time(12, 0), check_out_time=time(11, 0),          # A2 (decided)
     max_total_guests=12, max_adults=10, max_children=6,              # TEST DATA (admin-set)
     advance_amount=Decimal("1000.00"),                               # A3 #4 initial value
+    advance_type="FLAT",                                             # CR-7: FLAT (₹) or PERCENT of the total
+    rooms_bookable_separately=False,                                 # CR-6 (4 Dec 2026): whole villa only
     hold_duration_minutes=30,                                        # Decided 28 Nov 2026 (item 12): 30 min
     food_selection_cutoff_hours=24,                                  # TEST DATA (open item 7)
     child_max_age=12,                                                # A4 (decided)

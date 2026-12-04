@@ -67,3 +67,13 @@ export async function login(page: Page, user: string, opts: { shots?: string } =
     lastStep[user] = Math.floor(Date.now() / 30000)
   }
 }
+
+/** CR-8: fill an age list (one box per guest) with exactly these ages. `prefix` is the list's test id prefix. */
+export async function setAges(page: Page, prefix: string, ages: number[]) {
+  while (await page.getByTestId(`remove-${prefix}-0`).count()) await page.getByTestId(`remove-${prefix}-0`).click()
+  for (const [i, a] of ages.entries()) {
+    await page.getByTestId(`add-${prefix}`).click()
+    await page.getByTestId(`${prefix}-${i}`).fill(String(a))
+  }
+}
+export const agesOf = (text: string) => text.split(/[\s,]+/).filter(Boolean).map(Number)

@@ -89,3 +89,9 @@ The business answer is given as written; "Interpretation" is how it will be buil
 - CR-3: property details: name, address, GST and up to 9 UPI IDs (shown to guests paying the balance at the resort).
 - CR-4: discount codes generated from a guest's mobile number (M + last 4 digits + 4 random characters), valid only for that number, with an expiry date; any promo code can have an expiry date and an optional mobile number. Expired codes give no discount.
 - CR-5: availability is a monthly calendar (Monday to Sunday); clicking a date (or a free room on it) opens New phone booking for that date.
+
+## Change requests of 4 Dec 2026
+
+- CR-6: **room split is a configuration choice.** New setting "Rooms can be booked separately" (Resort configuration > Occupancy and guests), **off by default**: guests, staff and the WhatsApp chatbot then book the whole villa only. Switched on, rooms can be booked on their own or together (the 28 Nov decision). Existing bookings keep their rooms when re-priced (date or guest changes).
+- CR-7: the **advance is a flat amount or a percentage** of the total payable (setting "Advance type": FLAT or PERCENT, value in ₹ or %). A percentage advance is rounded with the same rule as the total (nearest ₹10) and is never more than the total; it must be more than 0 and at most 100. The advance stays non-refundable.
+- CR-8: guest ages are entered **one box per guest** (add / remove) on the Occupancy & ages page, the booking form (children's ages) and the change-guests box, instead of a comma-separated list.

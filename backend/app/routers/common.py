@@ -30,7 +30,15 @@ def branding(db: Session = Depends(get_db)):
     from app.services.pricing import active_rooms
     r = get_resort(db)
     rooms = active_rooms(db, r.id)
+    from fastapi import HTTPException
+
+    from app.services.config_service import effective_config
+    try:
+        separately = effective_config(db, r.id).rooms_bookable_separately   # CR-6: room split by configuration
+    except HTTPException:           # no configuration in effect today
+        separately = False
     return {"brand_color": r.brand_color, "property_name": r.name, "property_type": r.property_type,
+            "rooms_bookable_separately": separately,
             "whole_property_capacity": r.whole_property_capacity or sum(x.max_guests for x in rooms),
             "address": r.billing_address, "gstin": r.gstin, "upi_ids": r.upi_ids or []}
 

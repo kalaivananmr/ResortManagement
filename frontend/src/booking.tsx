@@ -44,6 +44,7 @@ export type Quote = {
   tax_summary: { tax_name: string; rate: number; amount: number }[]
   payment_options: Record<'ADVANCE' | 'FULL', { pay_now: number; balance: number; non_refundable: number }>
   non_refundable_amount: number
+  advance_rule?: { type: 'FLAT' | 'PERCENT'; value: number }
   balance_note: string | null
   valid_until: string
   available?: boolean
@@ -71,12 +72,47 @@ export function useRooms() {
   return rooms
 }
 
+/** CR-8: one age box per guest, with "add" and "remove" (instead of a comma-separated list). Empty boxes are ignored. */
+export function AgeList({ value, onChange, testPrefix, noun, addLabel }: {
+  value: number[]; onChange: (ages: number[]) => void; testPrefix: string; noun: string; addLabel: string
+}) {
+  const [rows, setRows] = useState<string[]>(() => value.map(String))
+  useEffect(() => {
+    // Follow a value set from outside (an enquiry or a booking link), but keep boxes the user is still filling in.
+    const shown = rows.filter((r) => r.trim() !== '').map(Number)
+    if (JSON.stringify(shown) !== JSON.stringify(value)) setRows(value.map(String))
+  }, [value]) // eslint-disable-line react-hooks/exhaustive-deps
+  const emit = (next: string[]) => {
+    setRows(next)
+    onChange(next.filter((r) => r.trim() !== '').map(Number))
+  }
+  return (
+    <div className="age-list" data-testid={`${testPrefix}-list`}>
+      {rows.map((r, i) => (
+        <span className="age-item" key={i}>
+          <span className="age-no">{noun} {i + 1}</span>
+          <input type="number" min={0} max={120} inputMode="numeric" placeholder="Age" aria-label={`${noun} ${i + 1} age`}
+            data-testid={`${testPrefix}-${i}`} value={r} onChange={(e) => emit(rows.map((x, j) => (j === i ? e.target.value : x)))} />
+          <button type="button" className="age-remove" data-testid={`remove-${testPrefix}-${i}`} aria-label={`Remove ${noun.toLowerCase()} ${i + 1}`}
+            onClick={() => emit(rows.filter((_, j) => j !== i))}>×</button>
+        </span>
+      ))}
+      <button type="button" className="secondary age-add" data-testid={`add-${testPrefix}`} onClick={() => setRows([...rows, ''])}>{addLabel}</button>
+    </div>
+  )
+}
+
 export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s: Stay) => void; rooms: Room[] }) {
   const brand = useBranding()
-  const [ages, setAges] = useState(value.child_ages.join(', '))
   const set = (p: Partial<Stay>) => onChange({ ...value, ...p })
   const toggle = (id: number) =>
     set({ whole_resort: false, room_ids: value.room_ids.includes(id) ? value.room_ids.filter((x) => x !== id) : [...value.room_ids, id] })
+  // CR-6: when the configuration does not let rooms separately, the stay is always the whole property.
+  const wholeOnly = brand ? !brand.rooms_bookable_separately : false
+  useEffect(() => {
+    if (wholeOnly && (!value.whole_resort || value.room_ids.length)) set({ whole_resort: true, room_ids: [] })
+  }, [wholeOnly, value.whole_resort, value.room_ids.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  const property = (brand?.property_type ?? 'Resort').toLowerCase()
   return (
     <div className="stay-form">
       <div className="row">
@@ -94,22 +130,20 @@ export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s
           <input type="number" min={1} data-testid="adults" value={value.adults} style={{ width: 90 }}
             onChange={(e) => set({ adults: Number(e.target.value) })} />
         </label>
-        <label className="field" style={{ flex: 1 }}>
+        <div className="field" style={{ flex: 1 }}>
           <span className="lbl">Children's ages</span>
-          <input data-testid="child-ages" placeholder="e.g. 8, 4" value={ages}
-            onChange={(e) => {
-              setAges(e.target.value)
-              set({ child_ages: e.target.value.split(/[\s,]+/).filter(Boolean).map(Number) })
-            }} />
-        </label>
+          <AgeList value={value.child_ages} onChange={(child_ages) => set({ child_ages })}
+            testPrefix="child-age" noun="Child" addLabel="+ Add child" />
+        </div>
       </div>
       <div className="room-picker" data-testid="room-picker">
         <button type="button" data-testid="pick-whole" className={`room-chip ${value.whole_resort ? 'on' : ''}`}
-          onClick={() => set({ whole_resort: !value.whole_resort, room_ids: [] })}>
-          <strong data-testid="whole-label">Whole {(brand?.property_type ?? 'Resort').toLowerCase()}</strong>
+          onClick={() => { if (!wholeOnly) set({ whole_resort: !value.whole_resort, room_ids: [] }) }} aria-pressed={value.whole_resort}>
+          <strong data-testid="whole-label">Whole {property}</strong>
           <small>all {rooms.length} rooms · up to {brand?.whole_property_capacity ?? rooms.reduce((a, r) => a + r.max_guests, 0)} guests</small>
+          {wholeOnly && <small data-testid="whole-only-note">Booked as the whole {property}; rooms are not let separately.</small>}
         </button>
-        {rooms.map((r) => (
+        {!wholeOnly && rooms.map((r) => (
           <button type="button" key={r.id} data-testid={`pick-room-${r.code}`}
             className={`room-chip ${value.room_ids.includes(r.id) ? 'on' : ''}`} onClick={() => toggle(r.id)}>
             <strong>{r.name}</strong>
@@ -123,11 +157,13 @@ export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s
 }
 
 export function QuoteView({ q }: { q: Quote }) {
+  const brand = useBranding()
+  const percent = q.advance_rule?.type === 'PERCENT' ? Number(q.advance_rule.value) : null
   return (
     <div data-testid="quote">
       <div className="quote-head">
         <div>
-          <strong>{q.whole_resort ? 'Whole resort' : q.rooms.map((r) => r.name).join(' + ')}</strong> · {fmtDate(q.check_in)} → {fmtDate(q.check_out)} ·{' '}
+          <strong>{q.whole_resort ? `Whole ${(brand?.property_type ?? 'resort').toLowerCase()}` : q.rooms.map((r) => r.name).join(' + ')}</strong> · {fmtDate(q.check_in)} → {fmtDate(q.check_out)} ·{' '}
           {q.nights} night{q.nights > 1 ? 's' : ''} · {q.guests.adults} adult{q.guests.adults !== 1 ? 's' : ''}
           {q.guests.children ? `, ${q.guests.children} child${q.guests.children > 1 ? 'ren' : ''}` : ''}
         </div>
@@ -160,7 +196,7 @@ export function QuoteView({ q }: { q: Quote }) {
         </tfoot>
       </table>
       <div className="cards" style={{ marginTop: 14 }}>
-        <div className="card"><div className="k">Pay now (advance)</div><div className="v" data-testid="q-advance">{inr(q.payment_options.ADVANCE.pay_now)}</div></div>
+        <div className="card"><div className="k" data-testid="q-advance-label">Pay now (advance{percent !== null ? ` ${percent}%` : ''})</div><div className="v" data-testid="q-advance">{inr(q.payment_options.ADVANCE.pay_now)}</div></div>
         <div className="card"><div className="k">Non-refundable</div><div className="v">{inr(q.non_refundable_amount)}</div></div>
         <div className="card"><div className="k">Balance</div><div className="v">{inr(q.payment_options.ADVANCE.balance)}</div></div>
         <div className="card"><div className="k">Or pay in full</div><div className="v">{inr(q.payment_options.FULL.pay_now)}</div></div>
