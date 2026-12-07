@@ -52,6 +52,23 @@ class Settings(BaseSettings):
     # D-20: copies of guests' photo IDs are encrypted with this key (Fernet). Production: set ID_COPY_KEY.
     id_copy_key: str = "ZGV2LW9ubHktaWQtY29weS1rZXktY2hhbmdlLW1lITE="
 
+    # Deployment. APP_ENV=production turns on the start-up checks in app/preflight.py (no development secrets,
+    # no OTP echo, HTTPS addresses) and switches the payment and WhatsApp simulators off, unless
+    # ALLOW_SIMULATORS=true (a pilot or training installation, where no money moves).
+    app_env: str = "development"            # "development" or "production"
+    allow_simulators: bool = False
+    # The seed's sample business data (example GST details, sample promo codes). Production installs set
+    # this to false so invoices cannot carry the test GSTIN; the administrator enters the real details.
+    seed_sample_data: bool = True
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
+
+    @property
+    def simulators_allowed(self) -> bool:
+        return not self.is_production or self.allow_simulators
+
     @property
     def jwks_url(self) -> str:
         return self.oidc_jwks_url or f"{self.oidc_issuer}/protocol/openid-connect/certs"

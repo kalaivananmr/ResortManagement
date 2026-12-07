@@ -190,14 +190,15 @@ POLICY_TIERS = [  # tier, min hours, max hours, refund %  (item 4: tiers admin-s
 
 
 def seed_phase3(c, rid: int) -> None:
-    c.execute(text("UPDATE resorts SET legal_name = :legal_name, gstin = :gstin, billing_address = :billing_address, "
-                   "state_name = :state_name, invoice_prefix = :invoice_prefix WHERE id = :r AND gstin IS NULL"),
-              {**GST, "r": rid})
+    if settings.seed_sample_data:   # production: the administrator enters the real GST details
+        c.execute(text("UPDATE resorts SET legal_name = :legal_name, gstin = :gstin, billing_address = :billing_address, "
+                       "state_name = :state_name, invoice_prefix = :invoice_prefix WHERE id = :r AND gstin IS NULL"),
+                  {**GST, "r": rid})
     if c.execute(text("SELECT 1 FROM cancellation_policies WHERE resort_id = :r"), {"r": rid}).first():
         return
+    name = "Standard cancellation policy" + (" (test data)" if settings.seed_sample_data else "")
     pid = c.execute(text("INSERT INTO cancellation_policies (resort_id, policy_name, effective_from) VALUES "
-                         "(:r, 'Standard cancellation policy (test data)', DATE '2026-11-01') RETURNING id"),
-                    {"r": rid}).scalar()
+                         "(:r, :n, DATE '2026-11-01') RETURNING id"), {"r": rid, "n": name}).scalar()
     for n, lo, hi, pct in POLICY_TIERS:
         c.execute(text("INSERT INTO cancellation_policy_tiers (policy_id, tier_number, min_hours_before_checkin, "
                        "max_hours_before_checkin, refund_percentage, applies_to) VALUES (:p, :n, :lo, :hi, :pct, 'BOTH')"),
@@ -306,6 +307,8 @@ DISCOUNTS = [  # name, kind, code, type, value, max %, min nights, active
 
 
 def seed_phase8(c, rid: int) -> None:
+    if not settings.seed_sample_data:   # production: no sample promo codes (WELCOME10, FLAT500)
+        return
     if c.execute(text("SELECT 1 FROM discount_rules WHERE resort_id = :r"), {"r": rid}).first():
         return
     for name, kind, code, typ, val, cap, mn, active in DISCOUNTS:

@@ -1,0 +1,37 @@
+# Front door: HTTPS for the whole system on one address.
+# SITE_ADDRESS: the address people type, e.g. book.lakshmiresort.in (internet) or resort-server (office only).
+# TLS_MODE:     an e-mail address -> free public certificate from Let's Encrypt (needs a real domain name and
+#               ports 80 and 443 forwarded from the router to this server);
+#               internal          -> the server makes its own certificate (office network only; install
+#               lakshmi-resort-certificate.crt on each staff computer once).
+{
+	# Browsers send no server name when the address is an IP (office-only set-ups): use the site's certificate.
+	default_sni {$SITE_ADDRESS}
+}
+
+{$SITE_ADDRESS} {
+	tls {$TLS_MODE}
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	# The sign-in administration console is reachable only from the resort's own network.
+	@kc_admin_outside {
+		path /auth/admin /auth/admin/*
+		not remote_ip private_ranges
+	}
+	respond @kc_admin_outside "Not available from outside the resort network" 403
+
+	handle /api/* {
+		reverse_proxy api:8010
+	}
+	handle /auth/* {
+		reverse_proxy keycloak:8080
+	}
+	handle {
+		reverse_proxy web:80
+	}
+}

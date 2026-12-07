@@ -1,0 +1,133 @@
+# Lakshmi Resort Booking Management System - PRODUCTION installation (one Windows server, Docker Desktop).
+# Do not run this file by hand: use the scripts in this folder (Install.cmd, Start.cmd, ...), which pass
+# production.env. Everyone reaches the system through ONE address (SITE_ADDRESS) over HTTPS:
+#   https://<address>/          portal and guest booking (web)
+#   https://<address>/api/...   API
+#   https://<address>/auth/...  sign-in (Keycloak)
+# The development set-up (docker-compose.yml in the repository root) is separate and unchanged.
+name: lakshmi-resort-prod
+
+x-restart: &restart
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  proxy:
+    <<: *restart
+    image: caddy:2.8-alpine
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in production.env}
+      TLS_MODE: ${TLS_MODE:-internal}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [web, api, keycloak]
+
+  db:
+    <<: *restart
+    image: postgres:16-alpine
+    # WAL archiving to the backup volume (D-37, RPO 30 min); the daily backup task adds base backups and dumps.
+    entrypoint: ["sh", "-c", "mkdir -p /backups/wal /backups/base /backups/dumps && chown -R postgres:postgres /backups && exec docker-entrypoint.sh \"$$@\"", "--"]
+    command: ["postgres", "-c", "log_lock_waits=on", "-c", "deadlock_timeout=1s",
+              "-c", "log_min_duration_statement=5000",
+              "-c", "wal_level=replica", "-c", "archive_mode=on", "-c", "archive_timeout=300",
+              "-c", "archive_command=test ! -f /backups/wal/%f && cp %p /backups/wal/%f"]
+    environment:
+      POSTGRES_DB: resort
+      POSTGRES_USER: resort_migrator
+      POSTGRES_PASSWORD: ${MIGRATOR_DB_PASSWORD:?set MIGRATOR_DB_PASSWORD}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?set KEYCLOAK_DB_PASSWORD}
+      TZ: Asia/Kolkata
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      - dbbackups:/backups
+      - ./db-init:/docker-entrypoint-initdb.d:ro     # first start only: creates the sign-in database
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U resort_migrator -d resort"]
+      interval: 5s
+      retries: 30
+
+  keycloak:
+    <<: *restart
+    image: quay.io/keycloak/keycloak:26.0
+    command: ["start", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HOSTNAME: ${SITE_URL:?set SITE_URL}/auth
+      KC_HTTP_ENABLED: "true"                 # plain HTTP only inside Docker; the proxy provides HTTPS
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: kcadmin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:?set KC_ADMIN_PASSWORD}
+      SITE_URL: ${SITE_URL}                   # fills ${SITE_URL} in the realm file on first import
+      TZ: Asia/Kolkata
+    volumes:
+      - ./keycloak/realm-lakshmi-resort.json:/opt/keycloak/data/import/realm-lakshmi-resort.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /auth/health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      retries: 30
+      start_period: 60s
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    <<: *restart
+    build: ../backend
+    image: lakshmi-resort/api:${APP_VERSION:-1.2.0}
+    environment:
+      APP_ENV: production
+      ALLOW_SIMULATORS: ${ALLOW_SIMULATORS:-false}
+      SEED_SAMPLE_DATA: "false"
+      TZ: Asia/Kolkata
+      MIGRATION_DATABASE_URL: postgresql+psycopg://resort_migrator:${MIGRATOR_DB_PASSWORD}@db:5432/resort
+      DATABASE_URL: postgresql+psycopg://resort_app_runtime:${RUNTIME_DB_PASSWORD:?set RUNTIME_DB_PASSWORD}@db:5432/resort
+      RUNTIME_DB_PASSWORD: ${RUNTIME_DB_PASSWORD}
+      OIDC_ISSUER: ${SITE_URL}/auth/realms/lakshmi-resort
+      OIDC_JWKS_URL: http://keycloak:8080/auth/realms/lakshmi-resort/protocol/openid-connect/certs
+      CORS_ORIGINS: ${SITE_URL}
+      PUBLIC_API_URL: ${SITE_URL}
+      PUBLIC_WEB_URL: ${SITE_URL}
+      TRUST_FORWARDED_FOR: "true"             # the proxy in front sets the guest's real address
+      GUEST_TOKEN_SECRET: ${GUEST_TOKEN_SECRET:?set GUEST_TOKEN_SECRET}
+      OTP_HMAC_SECRET: ${OTP_HMAC_SECRET:?set OTP_HMAC_SECRET}
+      OTP_DEV_ECHO: "false"
+      ID_COPY_KEY: ${ID_COPY_KEY:?set ID_COPY_KEY}
+      SMS_PROVIDER: ${SMS_PROVIDER:-dummy}
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-dummy}
+      PAYMENT_GATEWAY: ${PAYMENT_GATEWAY:-razorpay}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-dummy}
+      WHATSAPP_API_VERSION: ${WHATSAPP_API_VERSION:-v21.0}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      API_WORKERS: ${API_WORKERS:-}
+    depends_on:
+      db: { condition: service_healthy }
+
+  web:
+    <<: *restart
+    build:
+      context: ../frontend
+      args:
+        VITE_API_URL: ""          # same address as the page
+        VITE_OIDC_AUTHORITY: ""   # same address, under /auth
+    image: lakshmi-resort/web:${APP_VERSION:-1.2.0}
+
+volumes:
+  dbdata:
+  dbbackups:
+  caddy_data:
+  caddy_config:

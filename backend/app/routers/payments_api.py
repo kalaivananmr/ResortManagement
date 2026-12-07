@@ -121,7 +121,7 @@ sim = APIRouter(prefix="/api/sim-gateway", tags=["razorpay simulator (test only)
 
 
 def _sim_enabled():
-    if settings.payment_gateway != "simulator":
+    if settings.payment_gateway != "simulator" or not settings.simulators_allowed:
         raise HTTPException(404, "Not found")
 
 

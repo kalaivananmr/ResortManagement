@@ -359,7 +359,7 @@ ALLOWED_VALUES = {
 # ---------------------------------------------------------------- simulator (no Meta account yet)
 
 def simulator_enabled() -> bool:
-    return settings.whatsapp_provider in ("simulator", "dummy")
+    return settings.whatsapp_provider in ("simulator", "dummy") and settings.simulators_allowed
 
 
 def sim_payload(mobile: str, name: str, body: str) -> bytes:

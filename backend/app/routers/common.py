@@ -24,6 +24,17 @@ def me(user: CurrentUser = Depends(get_current_user)):
             "denied_paths": [m.path for m in menus.MENUS if m.code not in user.menus]}
 
 
+@router.get("/ping")
+def ping(db: Session = Depends(get_db)):
+    """No sign-in needed: used by the installation scripts and monitoring to see that the API and database answer.
+    Detailed checks (backups, payments, WhatsApp) are on the administrator's System health page."""
+    from sqlalchemy import text
+    from app.config import settings
+    db.execute(text("SELECT 1"))
+    return {"status": "ok", "version": "1.2.0",
+            "mode": "pilot" if settings.payment_gateway == "simulator" else "live"}
+
+
 @router.get("/branding")
 def branding(db: Session = Depends(get_db)):
     """No sign-in needed: the login and guest pages show the colour, the property name and how to pay by UPI."""

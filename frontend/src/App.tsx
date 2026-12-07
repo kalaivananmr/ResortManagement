@@ -124,7 +124,7 @@ export default function App() {
       <div className="shell">
         <nav className="sidebar" data-testid="sidebar">
           <div className="brand">
-            <span data-testid="brand-name">{brand?.property_name ?? 'Lakshmi Resort'}</span><small>Booking Management · Version 1.1</small>
+            <span data-testid="brand-name">{brand?.property_name ?? 'Lakshmi Resort'}</span><small>Booking Management · Version 1.2</small>
           </div>
           {/* CR-2: the menus come from the server's menu registry and the administrator's per-user access. */}
           {me.menus.map((m, i) => (

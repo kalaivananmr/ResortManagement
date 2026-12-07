@@ -1,0 +1,82 @@
+{
+  "realm": "lakshmi-resort",
+  "enabled": true,
+  "displayName": "Lakshmi Resort",
+  "sslRequired": "external",
+  "bruteForceProtected": true,
+  "failureFactor": 5,
+  "accessTokenLifespan": 900,
+  "ssoSessionIdleTimeout": 3600,
+  "passwordPolicy": "length(10) and upperCase(1) and digits(1) and specialChars(1) and notUsername",
+  "otpPolicyType": "totp",
+  "otpPolicyAlgorithm": "HmacSHA1",
+  "otpPolicyDigits": 6,
+  "otpPolicyPeriod": 30,
+  "otpPolicyLookAheadWindow": 1,
+  "otpPolicyCodeReusable": false,
+  "roles": {
+    "realm": [
+      {
+        "name": "ADMIN",
+        "description": "Administrator: parameter setup, users and roles, date changes"
+      },
+      {
+        "name": "RESERVATIONS",
+        "description": "Resort employee - reservations"
+      },
+      {
+        "name": "FRONT_DESK",
+        "description": "Resort employee - front desk"
+      },
+      {
+        "name": "ACCOUNTS",
+        "description": "Resort employee - accounts"
+      },
+      {
+        "name": "GUEST",
+        "description": "Guest (customer) - first booking on web/app only"
+      }
+    ]
+  },
+  "requiredActions": [
+    {
+      "alias": "CONFIGURE_TOTP",
+      "name": "Configure OTP",
+      "providerId": "CONFIGURE_TOTP",
+      "enabled": true,
+      "defaultAction": true,
+      "priority": 10,
+      "config": {}
+    },
+    {
+      "alias": "UPDATE_PASSWORD",
+      "name": "Update Password",
+      "providerId": "UPDATE_PASSWORD",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 20,
+      "config": {}
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "resort-web",
+      "name": "Lakshmi Resort staff/admin portal",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "${SITE_URL}/*"
+      ],
+      "webOrigins": [
+        "${SITE_URL}"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${SITE_URL}/*"
+      },
+      "rootUrl": "${SITE_URL}"
+    }
+  ]
+}

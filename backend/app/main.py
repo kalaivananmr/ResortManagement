@@ -72,6 +72,8 @@ async def _loop(job, seconds: int, name: str):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from app import preflight
+    preflight.check()            # production: refuse to start with development secrets or test shortcuts
     tasks = []
     if settings.hold_expiry_interval_seconds > 0:
         tasks = [asyncio.create_task(_loop(run_expiry_once, settings.hold_expiry_interval_seconds, "hold expiry")),
@@ -84,9 +86,13 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Lakshmi Resort Booking Management API",
-    version="0.8.0-phase8",
-    description="Phases 1-6 (Foundation, Booking engine, Payments, Cancellation & date change, Operations, Food) of the Resort Booking Management System, spec v2.0.",
+    version="1.2.0",
+    description="Resort Booking Management System (spec v2.0, Phases 1-8, version 1.1 and the change requests of 4 Dec 2026).",
     lifespan=lifespan,
+    # Production: no public API explorer (the endpoints are for the portal, not for browsing).
+    docs_url=None if settings.is_production else "/docs",
+    redoc_url=None if settings.is_production else "/redoc",
+    openapi_url=None if settings.is_production else "/openapi.json",
 )
 
 app.add_middleware(
@@ -135,7 +141,8 @@ app.include_router(staff.router)
 app.include_router(admin.router)
 app.include_router(admin_pricing.router)
 app.include_router(payments_api.router)
-app.include_router(payments_api.sim)
+if settings.simulators_allowed:   # test and pilot installations only
+    app.include_router(payments_api.sim)
 app.include_router(finance.router)
 app.include_router(changes.staff)
 app.include_router(changes.admin)
@@ -148,7 +155,8 @@ app.include_router(food_api.admin)
 app.include_router(whatsapp_api.public)
 app.include_router(whatsapp_api.staff)
 app.include_router(whatsapp_api.admin)
-app.include_router(whatsapp_api.sim)
+if settings.simulators_allowed:
+    app.include_router(whatsapp_api.sim)
 app.include_router(phase8_api.my)
 app.include_router(phase8_api.admin)
 app.include_router(phase8_api.staff)
