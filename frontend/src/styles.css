@@ -248,6 +248,19 @@ fieldset.plain legend { font-weight: 600; margin-bottom: 4px; }
 .cal-code { width: 2.6em; flex: none; color: var(--muted); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cal-room .cell { flex: 1; min-height: 16px; border-radius: 4px; padding: 0 4px; font-size: .7rem; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .cal-day.past .cal-room .cell { cursor: default; }
+/* 9 Dec 2026: availability day colours. Text colours keep at least 7:1 contrast on their background. */
+.cal-day.st-FREE, .day-key.st-FREE { background: #3f6212; color: #ffffff; border-color: #365314; }   /* 9 Dec 2026: colour chosen by the resort */
+.cal-day.st-BOOKED, .day-key.st-BOOKED { background: #cfe6fb; color: #0b2a52; border-color: #9cc8f0; }
+.cal-day.st-HELD, .day-key.st-HELD { background: #d6d8db; color: #1f2328; border-color: #b4b8bd; }
+.cal-day.st-BLOCKED, .day-key.st-BLOCKED { background: repeating-linear-gradient(45deg, #ececec 0 6px, #e0e0e0 6px 12px); color: #333; border-color: #c8c8c8; }
+.cal-day[class*=" st-"] .cal-free, .cal-day[class*=" st-"] .cal-code { color: inherit; font-weight: 600; }
+.cal-day[class*=" st-"] .cal-room .cell { background: rgba(255, 255, 255, .6); color: inherit; font-weight: 600; }
+/* 9 Dec 2026: every day before today is white, whatever its status; a booking reference or block is still shown. */
+.cal-day.past[class*=" st-"] { background: #ffffff; color: #1f2328; border-color: var(--line); opacity: 1; }
+.cal-day.past .cal-room .cell { background: #f1f1f1; }
+.cal-day.blank { background: transparent; border-color: transparent; }   /* days outside the month */
+.cal-day.st-FREE .cal-room .cell { visibility: hidden; }   /* nothing to show on an available day */
+.day-key { padding: 3px 10px; border-radius: 6px; font-size: .8rem; border: 1px solid; font-weight: 600; }
 .cal-whole { margin-top: auto; font-size: .68rem; color: var(--ok); font-weight: 600; }
 @media (max-width: 900px) {
   .cal-grid { gap: 3px; }
@@ -274,3 +287,21 @@ table.middle td { vertical-align: middle; }
 .upi-qr small { display: block; max-width: 420px; margin-top: 10px; color: var(--muted); }
 a.button-link { display: inline-block; border-radius: 8px; padding: 9px 16px; font-weight: 600; text-decoration: none; background: var(--brand); color: var(--brand-ink); }
 a.button-link.secondary { background: #fff; color: var(--brand); border: 1px solid var(--brand); }
+.sim-qr { display: block; width: 180px; height: 180px; background: #fff; border-radius: 6px; margin-bottom: 6px; }
+
+/* ---- 10 Dec 2026: phone screens (the owner and front desk Android apps, or a browser on a phone) */
+.menu-btn { display: none; }
+@media (max-width: 760px) {
+  .shell { display: block; }
+  .sidebar { display: none; position: fixed; top: 0; bottom: 0; left: 0; width: min(280px, 82vw); z-index: 50; overflow-y: auto; }
+  .sidebar.open { display: flex; }
+  .menu-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); z-index: 40; }
+  .main { padding: 0 12px 28px; }
+  .topbar { justify-content: space-between; margin-bottom: 14px; padding: 10px 0; }
+  .menu-btn { display: inline-block; }
+  .panel { padding: 14px; }
+  .row { flex-wrap: wrap; }
+  .cards { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  table { display: block; overflow-x: auto; }
+  h1 { font-size: 1.35rem; }
+}

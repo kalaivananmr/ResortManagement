@@ -382,12 +382,15 @@ def sim_thread(db: Session, resort: Resort, mobile: str) -> list[dict]:
     """What the guest's phone shows: every message to and from this number."""
     return [dict(r._mapping) for r in db.execute(text("""
         SELECT m.id, m.direction, m.sender, m.message_text, m.message_type, m.template_name, m.delivery_status,
-               m.provider_message_id, m.received_at AS at
+               m.provider_message_id, m.received_at AS at,
+               (m.message_type = 'image' AND (SELECT n.payload->>'upi_link' FROM resort_app.notifications n
+                                              WHERE n.id = m.notification_id) IS NOT NULL) AS has_qr
           FROM resort_app.whatsapp_messages m JOIN resort_app.whatsapp_conversations w ON w.id = m.conversation_id
          WHERE w.resort_id = :r AND w.wa_contact_e164 = :m
         UNION ALL
         SELECT m.id, m.direction, m.sender, m.message_text, m.message_type, m.template_name, m.delivery_status,
-               m.provider_message_id, m.received_at
+               m.provider_message_id, m.received_at,
+               (m.message_type = 'image' AND n.payload->>'upi_link' IS NOT NULL)
           FROM resort_app.whatsapp_messages m JOIN resort_app.notifications n ON n.id = m.notification_id
          WHERE m.conversation_id IS NULL AND n.payload->>'to' = :m
          ORDER BY 1"""), {"r": resort.id, "m": mobile})]

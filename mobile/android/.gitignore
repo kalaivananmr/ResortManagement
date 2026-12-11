@@ -1,0 +1,8 @@
+# Build output, the local SDK path, and anything that may hold a key or signing password.
+.gradle/
+build/
+app/build/
+local.properties
+*.jks
+*.keystore
+keys.properties

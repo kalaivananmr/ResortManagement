@@ -80,6 +80,11 @@ MENUS: list[Menu] = [
       default_text="All staff"),
     M("reconciliation", "Reconciliation", "Payments", "/reconciliation", _all(VA, "finance.reconcile"),
       (VA, "finance.reconcile"), ("/api/finance/reconciliation",), default_text="Accounts, Administrator"),
+    M("accounts", "Accounts", "Payments", "/accounts", _all("accounts.manage"), ("accounts.manage",),
+      ("/api/finance/accounts",), default_text="Accounts, Administrator"),
+    # 10 Dec 2026: day-to-day expenses entered at the resort (no income or profit shown); the front desk app
+    M("expenses", "Expenses", "Payments", "/expenses", _all("expenses.enter"), ("expenses.enter",),
+      ("/api/staff/expenses",), default_text="Administrator, front desk app (can be given to any user)"),
     M("reports", "Reports", "Payments", "/reports", _all(VA, "reports.view"), (VA, "reports.view"),
       ("/api/reports",), default_text="All staff"),
     M("kitchen_sheet", "Kitchen meal sheet", "Payments", "/kitchen-sheet", _all(VA, "reports.view"),
@@ -87,7 +92,7 @@ MENUS: list[Menu] = [
     # ---- Administration (Administrator by default; can be given to other staff page by page)
     M("configuration", "Resort configuration", "Administration", "/admin/configuration", _admin, ("config.manage",),
       ("/api/admin/configuration", "/api/admin/resort", "/api/admin/branding"), default_text="Administrator"),
-    M("pricing", "Rooms & pricing", "Administration", "/admin/pricing", _admin, ("config.manage",),
+    M("pricing", "Villa & pricing", "Administration", "/admin/pricing", _admin, ("config.manage",),
       ("/api/admin/rooms", "/api/admin/room-types", "/api/admin/whole-property", "/api/admin/price-list",
        "/api/admin/history", "/api/admin/pricing-rules", "/api/admin/special-dates", "/api/admin/guest-charges",
        "/api/admin/tax-rules"), default_text="Administrator"),

@@ -97,7 +97,7 @@ def test_cr1_02_room_capacity_and_size_can_differ_from_its_type(client, h):
 
 def test_cr1_03_whole_property_type_and_capacity(client, h):
     before = client.get("/api/admin/whole-property", headers=h["admin1"]).json()
-    assert before["property_type"] == "Resort"
+    assert before["property_type"] == "Villa"   # 9 Dec 2026
     assert before["rooms_capacity"] == sum(x["max_guests"] for x in client.get("/api/rooms").json())
     r = client.put("/api/admin/whole-property", json={"property_type": "Villa", "whole_property_capacity": 10},
                    headers=h["admin1"])
@@ -118,7 +118,7 @@ def test_cr1_03_whole_property_type_and_capacity(client, h):
         assert client.post("/api/quotes", json={**whole, "whole_resort": False, "room_ids": [room_ids(client)["R1"]],
                                                 "adults": 5}).status_code == 422
     finally:
-        client.put("/api/admin/whole-property", json={"property_type": "Resort", "whole_property_capacity": None},
+        client.put("/api/admin/whole-property", json={"property_type": "Villa", "whole_property_capacity": None},
                    headers=h["admin1"])
     assert client.put("/api/admin/whole-property", json={"property_type": "", "whole_property_capacity": 5},
                       headers=h["admin1"]).status_code == 422

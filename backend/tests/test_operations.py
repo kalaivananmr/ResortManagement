@@ -79,12 +79,10 @@ def test_db066_check_in_needs_photo_id_for_every_adult(client, h, R):
     assert v["deposit"]["status"] == "HELD" and amt(v["deposit"]["amount"]) == D("2000")
 
 
-def test_d23_deposit_must_be_collected(client, h, R):
+def test_d23_deposit_by_upi_needs_its_reference(client, h, R):
+    """CR-9 (8 Dec 2026): the deposit is optional (see test_cr_dec08); when taken by UPI the reference is required."""
     ref = booked(client, R)
     arrive(ref)
-    r = client.post(f"/api/staff/bookings/{ref}/check-in", headers=h["frontdesk1"],
-                    json={"guests": guests_payload(client, h, ref)})
-    assert r.status_code == 422 and "security deposit" in r.text
     r = client.post(f"/api/staff/bookings/{ref}/check-in", headers=h["frontdesk1"],
                     json={"guests": guests_payload(client, h, ref), "deposit": {"method": "UPI"}})
     assert r.status_code == 422 and "UPI reference" in r.text
@@ -195,9 +193,11 @@ def test_gst_on_service_charges_is_configurable(client, h, R, current_config):
     """Decided 29 Nov 2026: tax on the date-change fee and other service charges is a setting."""
     client.put(f"/api/admin/configuration/{current_config['id']}", headers=h["admin1"],
                json=editable(current_config, service_charges_taxable=True))
+    # 9 Dec 2026: with no SERVICE tax rule the charge is still made, untaxed (no tax rule never blocks).
+    untaxed = booked(client, R)
+    r = client.post(f"/api/staff/bookings/{untaxed}/late-check-out", headers=h["frontdesk1"])
+    assert r.status_code == 200 and amt(r.json()["tax"]) == D("0"), r.text
     ref = booked(client, R)
-    r = client.post(f"/api/staff/bookings/{ref}/late-check-out", headers=h["frontdesk1"])
-    assert r.status_code == 409 and "no tax rule applies to SERVICE" in r.text
     t = client.post("/api/admin/tax-rules", headers=h["admin1"], json={
         "tax_name": "GST services", "tax_rate": "18", "applies_to": "SERVICE", "valid_from": "2026-11-01",
         "sac_code": "998552"})

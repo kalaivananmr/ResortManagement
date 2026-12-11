@@ -31,7 +31,7 @@ def ping(db: Session = Depends(get_db)):
     from sqlalchemy import text
     from app.config import settings
     db.execute(text("SELECT 1"))
-    return {"status": "ok", "version": "1.2.0",
+    return {"status": "ok", "version": "1.3.0",
             "mode": "pilot" if settings.payment_gateway == "simulator" else "live"}
 
 
@@ -44,12 +44,18 @@ def branding(db: Session = Depends(get_db)):
     from fastapi import HTTPException
 
     from app.services.config_service import effective_config
+    corporate = None
     try:
-        separately = effective_config(db, r.id).rooms_bookable_separately   # CR-6: room split by configuration
+        cfg = effective_config(db, r.id)
+        separately = cfg.rooms_bookable_separately   # CR-6: room split by configuration
+        if cfg.corporate_enabled:                    # CR-8: what the booking page shows for the corporate package
+            corporate = {"rate_per_person": cfg.corporate_rate_per_person, "min_persons": cfg.corporate_min_persons,
+                         "max_persons": cfg.corporate_max_persons, "start": cfg.corporate_check_in_time,
+                         "end": cfg.corporate_check_out_time, "alcohol_policy": cfg.corporate_alcohol_policy}
     except HTTPException:           # no configuration in effect today
         separately = False
     return {"brand_color": r.brand_color, "property_name": r.name, "property_type": r.property_type,
-            "rooms_bookable_separately": separately,
+            "rooms_bookable_separately": separately, "corporate": corporate,
             "whole_property_capacity": r.whole_property_capacity or sum(x.max_guests for x in rooms),
             "address": r.billing_address, "gstin": r.gstin, "upi_ids": r.upi_ids or []}
 

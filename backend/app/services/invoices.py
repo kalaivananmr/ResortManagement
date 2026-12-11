@@ -41,7 +41,10 @@ def _next_number(db: Session, resort_id: int, fy: str, doc_type: str) -> int:
                            "RETURNING next_number - 1"), {"r": resort_id, "f": fy, "t": doc_type}).scalar()
 
 
-def seller(resort: Resort) -> dict:
+def seller(resort: Resort, gst: bool = True) -> dict:
+    if not gst:   # 9 Dec 2026: a booking without GST gets a plain invoice; no GSTIN is needed or printed
+        return {"legal_name": resort.legal_name or resort.name, "trade_name": resort.name, "gstin": None,
+                "address": resort.billing_address or "", "state": resort.state_name, "state_code": None}
     if not (resort.gstin and resort.legal_name and resort.billing_address):
         raise HTTPException(409, "GST details are not set. The administrator must enter the legal name, GSTIN "
                                  "and address (Configuration > Business and GST details)")
@@ -59,7 +62,8 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
     existing = db.scalar(select(Invoice).where(Invoice.booking_id == booking.id, Invoice.document_type == "INVOICE"))
     if existing:
         raise HTTPException(409, f"Invoice {existing.document_number} already exists; print a duplicate instead")
-    sel = seller(resort)
+    gst = bool(booking.tax_amount)   # GST switched off when the booking was priced: no tax on it
+    sel = seller(resort, gst)
     cust = db.get(Customer, booking.customer_id)
     from app.models_booking import current_lines_filter
     lines = db.scalars(select(BookingPriceLine).where(current_lines_filter(booking.id))
@@ -73,7 +77,7 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
     fy, fy_short = financial_year(today)
     number = f"{resort.invoice_prefix}/{fy_short}/{_next_number(db, resort.id, fy, 'INVOICE'):06d}"
     breakdown = {
-        "title": "TAX INVOICE", "seller": sel, "place_of_supply": sel["state"],
+        "title": "TAX INVOICE" if gst else "INVOICE", "seller": sel, "place_of_supply": sel["state"],
         "buyer": {"name": cust.full_name, "mobile": cust.mobile_e164, "email": cust.email, "gstin": None},
         "reverse_charge": "No", "sac": SAC_ACCOMMODATION, "financial_year": fy,
         "stay": {"reference": booking.booking_reference, "check_in": str(booking.check_in),

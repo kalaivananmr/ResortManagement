@@ -1,0 +1,79 @@
+// Two apps from one code base (change request of 10 Dec 2026):
+//   owner     - "Lakshmi Owner": every menu except Administration.
+//   frontdesk - "Lakshmi Front Desk": check-in / check-out, food bill, bill, cash and UPI received, expenses.
+// Each app opens the resort's web portal and signs in with its own app key, built into the APK at build time
+// (the owner chose no sign-in on the phone). The keys are never kept in this folder: build with
+// mobile/build-apks.ps1, which passes them as -PownerKey / -PfrontdeskKey. A leaked key is switched off on the
+// portal: Administration > User access configuration > Mobile apps.
+plugins {
+    id 'com.android.application'
+}
+
+def prop = { String name -> (project.findProperty(name) ?: '').toString().trim() }
+def serverUrl = prop('serverUrl').replaceAll('/+$', '')
+def appVersion = prop('appVersion') ?: '1.3.0'
+def appVersionCode = (prop('appVersionCode') ?: '1').toInteger()
+
+android {
+    namespace 'com.lakshmiresort.app'
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 26
+        targetSdk 36
+        versionCode appVersionCode
+        versionName appVersion
+        // The server address. Empty = the app asks for it once on first start.
+        buildConfigField 'String', 'SERVER_URL', "\"${serverUrl}\""
+        // Plain http only when the build is pointed at an http address (testing on the office network).
+        manifestPlaceholders = [cleartext: serverUrl.startsWith('http://') ? 'true' : 'false']
+    }
+
+    buildFeatures {
+        buildConfig true
+        resValues true
+    }
+
+    flavorDimensions = ['app']
+    productFlavors {
+        owner {
+            dimension 'app'
+            applicationId 'com.lakshmiresort.owner'
+            resValue 'string', 'app_name', 'Lakshmi Owner'
+            buildConfigField 'String', 'APP_TYPE', '"OWNER"'
+            buildConfigField 'String', 'APP_KEY', "\"${prop('ownerKey')}\""
+        }
+        frontdesk {
+            dimension 'app'
+            applicationId 'com.lakshmiresort.frontdesk'
+            resValue 'string', 'app_name', 'Lakshmi Front Desk'
+            buildConfigField 'String', 'APP_TYPE', '"FRONT_DESK"'
+            buildConfigField 'String', 'APP_KEY', "\"${prop('frontdeskKey')}\""
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (prop('keystore')) {
+                storeFile file(prop('keystore'))
+                storePassword prop('keystorePassword')
+                keyAlias prop('keyAlias') ?: 'lakshmi'
+                keyPassword prop('keystorePassword')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (prop('keystore')) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

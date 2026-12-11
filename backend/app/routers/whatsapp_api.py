@@ -206,3 +206,19 @@ def sim_open(body: SimPhone):
         with SessionLocal() as db:
             thread = whatsapp.sim_thread(db, get_resort(db), mobile)
     return {"mobile": mobile, "messages": thread}
+
+
+@sim.get("/media/{message_id}")
+def sim_media(message_id: int):
+    """9 Dec 2026: the QR picture of a payment message, as the simulated phone shows it."""
+    _sim_on()
+    from fastapi import Response
+    from sqlalchemy import text as sql_text
+    from app.services.upi_qr import qr_png
+    with SessionLocal() as db:
+        upi = db.execute(sql_text("SELECT n.payload->>'upi_link' FROM resort_app.whatsapp_messages m JOIN "
+                                  "resort_app.notifications n ON n.id = m.notification_id WHERE m.id = :i"),
+                         {"i": message_id}).scalar()
+    if not upi:
+        raise HTTPException(404, "No picture")
+    return Response(qr_png(upi), media_type="image/png", headers={"Cache-Control": "no-store"})

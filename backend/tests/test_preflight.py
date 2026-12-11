@@ -20,6 +20,7 @@ GOOD = dict(
     payment_gateway="razorpay", razorpay_key_id="rzp_live_x", razorpay_key_secret="s" * 24,
     razorpay_webhook_secret="w" * 24,
     whatsapp_provider="dummy",
+    keycloak_admin_api_secret="k" * 40,
 )
 
 
@@ -44,6 +45,7 @@ def test_development_defaults_are_refused():
 
 @pytest.mark.parametrize("over, expected", [
     ({"otp_dev_echo": True}, "OTP_DEV_ECHO"),
+    ({"keycloak_admin_api_secret": "dev-only-keycloak-admin-api-secret"}, "KEYCLOAK_ADMIN_API_SECRET"),
     ({"public_web_url": "http://book.example.in"}, "PUBLIC_WEB_URL"),
     ({"guest_token_secret": "short"}, "GUEST_TOKEN_SECRET is too short"),
     ({"id_copy_key": "not-a-key"}, "ID_COPY_KEY is not a valid key"),
@@ -65,3 +67,8 @@ def test_simulators_off_in_production_unless_allowed():
     assert make().simulators_allowed is False
     assert make(allow_simulators=True).simulators_allowed is True
     assert Settings(_env_file=None, app_env="development").simulators_allowed is True
+
+
+def test_staff_accounts_link_may_be_left_unset():
+    """CR-11: without the secret the User access page cannot create accounts, but the system still starts."""
+    assert preflight.problems(make(keycloak_admin_api_secret="")) == []

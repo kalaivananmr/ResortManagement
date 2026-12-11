@@ -2,7 +2,7 @@
 // WhatsApp simulator that plays the guest's phone until the resort's Meta account is connected (item 11).
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ApiError, get, send } from '../api'
+import { ApiError, BASE, get, send } from '../api'
 import { fmtDate } from '../booking'
 import { ErrorPanel, Page, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 
@@ -208,7 +208,14 @@ export function ChatbotAdmin() {
 
 // ---------------------------------------------------------------- simulator (public page, test environments only)
 
-type SimMsg = { id: number; direction: string; sender: string; message_text: string | null; template_name: string | null; delivery_status: string | null; at: string }
+type SimMsg = { id: number; direction: string; sender: string; message_text: string | null; template_name: string | null; delivery_status: string | null; at: string; has_qr?: boolean }
+
+/** Links in a message open in a new tab, as WhatsApp makes them tappable. */
+function linkify(t: string | null) {
+  if (!t) return t
+  return t.split(/(https?:\/\/[^\s)]+)/g).map((p, i) => /^https?:\/\//.test(p)
+    ? <a key={i} href={p} target="_blank" rel="noreferrer" data-testid="sim-link">{p}</a> : p)
+}
 
 export function WhatsAppSimulator() {
   const q = new URLSearchParams(window.location.search)
@@ -245,7 +252,8 @@ export function WhatsAppSimulator() {
           {msgs.map((m) => (
             <div key={`${m.direction}${m.id}`} className={`bubble ${m.direction === 'INBOUND' ? 'mine' : 'theirs'}`} data-testid={m.direction === 'INBOUND' ? 'sim-out' : 'sim-in'}>
               {m.template_name && <div className="who">template {m.template_name}</div>}
-              <div className="txt">{m.message_text}</div>
+              {m.has_qr && <img className="sim-qr" data-testid="sim-qr" src={`${BASE}/api/sim-whatsapp/media/${m.id}`} alt="UPI QR code" />}
+              <div className="txt" style={{ whiteSpace: 'pre-line' }}>{linkify(m.message_text)}</div>
               <div className="meta">{fmtDateTime(m.at)}{m.direction === 'INBOUND' ? ' ✓✓' : ''}</div>
             </div>
           ))}

@@ -45,7 +45,7 @@ test.describe.serial('Version 1.1 change requests', () => {
 
   // ------------------------------------------------------------------ CR-1
   test('E2E-V11-01 (CR-1) administrator adds a room type with its size, persons per room and number of rooms', async () => {
-    await admin.getByRole('link', { name: 'Rooms & pricing' }).click()
+    await admin.getByRole('link', { name: 'Villa & pricing' }).click()
     await expect(admin.getByTestId('rt-row-Standard-room')).toBeVisible()
     await expect(admin.getByTestId('rt-count-Standard-room')).toHaveText('3')
     await admin.getByTestId('rt-name').fill('Garden Villa Room')

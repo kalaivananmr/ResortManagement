@@ -15,9 +15,8 @@ const SECTIONS: { title: string; fields: F[] }[] = [
       { key: 'max_adults', label: 'Maximum adults', kind: 'int' },
       { key: 'max_children', label: 'Maximum children', kind: 'int' },
       { key: 'min_total_guests', label: 'Minimum total guests', kind: 'int' },
-      { key: 'standard_guest_count', label: 'Whole-resort standard occupancy', kind: 'int', help: 'Guests included in the whole-resort rate. Empty = sum of the rooms (set per room under Rooms & pricing)' },
+      { key: 'standard_guest_count', label: 'Whole-resort standard occupancy', kind: 'int', help: 'Guests included in the whole-villa rent. Extra guests above this pay the extra-guest charge' },
       { key: 'child_max_age', label: 'Child maximum age (years)', kind: 'int', required: true, help: 'Age ≤ this is a child; older is an adult' },
-      { key: 'rooms_bookable_separately', label: 'Rooms can be booked separately', kind: 'bool', help: 'Off = guests and staff book the whole villa only. On = each room can be booked on its own or together' },
     ],
   },
   {
@@ -27,6 +26,18 @@ const SECTIONS: { title: string; fields: F[] }[] = [
       { key: 'check_out_time', label: 'Check-out time', kind: 'time', required: true },
       { key: 'hold_duration_minutes', label: 'Self-service hold (minutes)', kind: 'int', required: true },
       { key: 'max_active_holds_per_customer', label: 'Max active holds per customer', kind: 'int', required: true },
+    ],
+  },
+  {
+    title: 'Corporate package (day outing, whole villa)',
+    fields: [
+      { key: 'corporate_enabled', label: 'Offer the corporate package', kind: 'bool', help: 'Shown on the booking pages as "Corporate day outing". Needs every value below and a tax rule (Villa & pricing > Taxes; CORPORATE, or ALL)' },
+      { key: 'corporate_rate_per_person', label: 'Rate per person for the day, food included (₹)', kind: 'money', help: 'Agreed 8 Dec 2026: ₹1,800. Taxes are added on top' },
+      { key: 'corporate_min_persons', label: 'Minimum persons per day', kind: 'int' },
+      { key: 'corporate_max_persons', label: 'Maximum persons per day', kind: 'int' },
+      { key: 'corporate_check_in_time', label: 'Corporate check-in time', kind: 'time', help: 'Same day as check-out (no overnight stay)' },
+      { key: 'corporate_check_out_time', label: 'Corporate check-out time', kind: 'time' },
+      { key: 'corporate_alcohol_policy', label: 'Alcohol', kind: 'select', options: ['OUTSIDE_ALLOWED', 'NOT_PERMITTED'], help: 'OUTSIDE_ALLOWED = guests may bring their own; NOT_PERMITTED = no alcohol. Shown in the corporate terms ({{corporate_alcohol_rule}})' },
     ],
   },
   {
@@ -74,8 +85,9 @@ const SECTIONS: { title: string; fields: F[] }[] = [
   {
     title: 'Front desk (D-20, D-21, D-22, D-23)',
     fields: [
-      { key: 'early_checkin_charge', label: 'Early check-in charge (₹)', kind: 'money', help: 'Empty = not offered; only when the room is free the night before' },
-      { key: 'late_checkout_charge', label: 'Late check-out charge (₹)', kind: 'money', help: 'Empty = not offered; only when the room is free the night after' },
+      { key: 'early_checkin_charge', label: 'Early check-in charge (₹)', kind: 'money', help: 'Empty = not offered; only when the villa is free the night before' },
+      { key: 'late_checkout_charge', label: 'Late check-out charge (₹)', kind: 'money', help: 'Empty = not offered; only when the villa is free the night after' },
+      { key: 'gst_enabled', label: 'Charge GST', kind: 'bool', help: 'Off = no GST on new quotes and bookings (stay, extra guests, meals, corporate package, service charges); their invoices are plain invoices without GSTIN. Bookings already made keep their GST. The tax rules under Villa & pricing stay for when GST is switched on again' },
       { key: 'service_charges_taxable', label: 'Charge GST on service charges', kind: 'bool', help: 'Date-change fee, early/late charges; uses tax rules for SERVICE' },
       { key: 'security_deposit_amount', label: 'Security deposit (₹)', kind: 'money', help: 'Empty = no deposit' },
       { key: 'id_copy_retention_days', label: 'Keep ID copies for (days)', kind: 'int', help: 'Empty = ID copies are not stored' },
@@ -85,7 +97,7 @@ const SECTIONS: { title: string; fields: F[] }[] = [
   {
     title: 'Privacy and discounts (D-38, D-34)',
     fields: [
-      { key: 'personal_data_retention_years', label: 'Keep personal data for (years)', kind: 'int', help: 'Decided (D-38): years and months, e.g. 1 year 5 months. Empty = not set (nothing anonymised)' },
+      { key: 'personal_data_retention_years', label: 'Keep personal data for (years)', kind: 'int', help: 'Guest records are kept (8 Dec 2026): nothing is anonymised automatically. Used only when you press Run now under Privacy requests' },
       { key: 'personal_data_retention_months', label: '… and months (0 – 11)', kind: 'int' },
       { key: 'manual_discount_max_percent', label: 'Staff manual discount: maximum %', kind: 'money', help: 'Decided (D-34): set by the admin. Empty = staff cannot give manual discounts' },
     ],
@@ -238,7 +250,7 @@ export default function Configuration() {
         </div>
       </div>
 
-      <RoomsVilla separately={Boolean(form.rooms_bookable_separately)} />
+      <RoomsVilla />
       <BrandColour />
       <PropertyDetails />
       <div className="panel">

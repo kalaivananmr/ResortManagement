@@ -181,6 +181,39 @@ echo SYNCED
     else { Write-Warn "Could not update the sign-in address: $($r.Output)" }
 }
 
+# Staff accounts from the User access page (CR-11): the booking service uses its own sign-in client, which may only
+# manage the users of this realm. The secret is generated into the settings file before the containers start.
+function Set-AdminApiSecret {
+    $cfg = Read-EnvFile
+    if ($cfg['KEYCLOAK_ADMIN_API_SECRET']) { return $false }
+    Add-Content -Path $EnvFile -Encoding ASCII -Value @('', '# Staff accounts from the User access page (booking service -> sign-in service)',
+                                                        "KEYCLOAK_ADMIN_API_SECRET=$(New-Secret 32)")
+    return $true
+}
+
+function Sync-AdminApi {
+    $cfg = Read-EnvFile
+    $sec = ConvertTo-ShellQuoted $cfg['KEYCLOAK_ADMIN_API_SECRET']
+    $script = @"
+set -e
+K='/opt/keycloak/bin/kcadm.sh'
+C='--config /tmp/kcadm-api.config'
+`$K config credentials `$C --server http://localhost:8080/auth --realm master --user kcadmin --password $(ConvertTo-ShellQuoted $cfg['KC_ADMIN_PASSWORD']) >/dev/null
+trap 'rm -f /tmp/kcadm-api.config' EXIT
+ID=`$(`$K get clients `$C -r lakshmi-resort -q clientId=resort-admin-api --fields id --format csv --noquotes)
+if [ -z "`$ID" ]; then
+  `$K create clients `$C -r lakshmi-resort -s clientId=resort-admin-api -s 'name=Booking service: staff accounts' -s enabled=true -s publicClient=false -s serviceAccountsEnabled=true -s standardFlowEnabled=false -s directAccessGrantsEnabled=false -s secret=$sec >/dev/null
+else
+  `$K update clients/`$ID `$C -r lakshmi-resort -s enabled=true -s secret=$sec
+fi
+`$K add-roles `$C -r lakshmi-resort --uusername service-account-resort-admin-api --cclientid realm-management --rolename manage-users --rolename view-users --rolename query-users --rolename view-realm
+echo ADMIN-API-READY
+"@
+    $r = Invoke-InContainer 'keycloak' 'bash' $script
+    if ($r.Output -match 'ADMIN-API-READY') { Write-Ok 'Staff accounts can be added from the User access page' }
+    else { Write-Warn "The User access page cannot add staff accounts yet: $($r.Output)" }
+}
+
 # Create a staff member in the sign-in service with a temporary password. Returns the password.
 function New-StaffUser([string]$Username, [string]$FirstName, [string]$LastName, [string]$Email, [string]$Role) {
     $cfg = Read-EnvFile

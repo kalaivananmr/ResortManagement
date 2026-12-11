@@ -1,0 +1,4 @@
+// Lakshmi Resort mobile apps (owner and front desk). See mobile/README.md.
+plugins {
+    id 'com.android.application' version '9.1.0' apply false
+}

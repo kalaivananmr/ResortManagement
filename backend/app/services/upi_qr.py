@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import base64
 import io
+import json
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from urllib.parse import quote, urlencode
 
 import segno
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.models import Resort
@@ -98,15 +101,82 @@ def send(db: Session, resort: Resort, b: Booking, amount: Decimal | None, actor:
     text_ = caption(resort, b, info["amount"], info["upi_id"])
     msg_id = messaging.whatsapp_sender().send_image(to, base64.b64decode(info["qr_png_base64"]), text_,
                                                      f"upi-{b.booking_reference}.png")
+    _record(db, resort, b, to, "UPI_QR", text_, msg_id, info["upi_link"], actor)
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="bookings", entity_id=b.booking_reference,
+                action="UPI_QR_SENT", before=None,
+                after={"amount": str(info["amount"]), "upi_id": info["upi_id"], "to": to, "message_id": msg_id})
+    return {"sent": True, "message_id": msg_id, "to": to, "amount": info["amount"], "upi_id": info["upi_id"]}
+
+
+def _record(db: Session, resort: Resort, b: Booking, to: str, event: str, body: str, msg_id: str,
+            upi: str | None, actor: int) -> None:
+    """Record a message sent to the guest: in the notification log (with the UPI link, so the WhatsApp simulator
+    can show the QR picture) and in the guest's WhatsApp conversation, if there is one."""
+    nid = db.execute(text(
+        "INSERT INTO resort_app.notifications (resort_id, booking_id, customer_id, event_code, channel, dedupe_key, "
+        "payload, status, attempts, provider_message_id, sent_at) VALUES (:r, :b, :c, :e, 'WHATSAPP', :k, "
+        "CAST(:p AS jsonb), 'SENT', 1, :m, now()) RETURNING id"),
+        {"r": resort.id, "b": b.id, "c": b.customer_id, "e": event, "k": f"{event.lower()}:{msg_id}",
+         "p": json.dumps({"to": to, "body": body, "upi_link": upi}), "m": msg_id}).scalar()
     conv = db.execute(text("SELECT id, enquiry_id FROM resort_app.whatsapp_conversations WHERE resort_id = :r AND "
                            "wa_contact_e164 = :m ORDER BY (state <> 'CLOSED') DESC, id DESC LIMIT 1"),
                       {"r": resort.id, "m": to}).first()
     db.execute(text(
         "INSERT INTO resort_app.whatsapp_messages (enquiry_id, conversation_id, provider_message_id, direction, "
-        "message_type, message_text, delivery_status, sender, sent_by_user_id) "
-        "VALUES (:e, :c, :m, 'OUTBOUND', 'image', :x, 'SENT', 'STAFF', :u)"),
-        {"e": conv.enquiry_id if conv else None, "c": conv.id if conv else None, "m": msg_id, "x": text_, "u": actor})
+        "message_type, message_text, delivery_status, sender, sent_by_user_id, notification_id) "
+        "VALUES (:e, :c, :m, 'OUTBOUND', :t, :x, 'SENT', 'STAFF', :u, :n)"),
+        {"e": conv.enquiry_id if conv else None, "c": conv.id if conv else None, "m": msg_id,
+         "t": "image" if upi else "text", "x": body, "u": actor, "n": nid})
+
+
+def share_payment(db: Session, resort: Resort, b: Booking, actor: int) -> dict:
+    """9 Dec 2026: after a booking is held, staff share the way to pay on the guest's WhatsApp in one message:
+    the secure payment link (if one is open) and the UPI QR code (if the resort has a UPI ID).
+
+    The guest asked for it on the call, so it is sent as a reply to the guest. With the real WhatsApp connection
+    a picture or free text is allowed only within 24 hours of the guest's last message; outside that window the
+    payment link still goes by the approved template when the dates are held."""
+    from app.models_payments import PaymentLink
+    from app.services.whatsapp import simulator_enabled
+    if b.status not in PAYABLE:
+        raise HTTPException(409, f"Nothing can be collected on a booking that is {b.status.replace('_', ' ').lower()}")
+    customer = db.get(Customer, b.customer_id)
+    to = customer.mobile_e164 if customer else None
+    if not to:
+        raise HTTPException(409, "This booking has no mobile number")
+    sim = simulator_enabled()
+    if not sim and not messaging.window_open(db, resort.id, to):
+        raise HTTPException(409, "WhatsApp allows the QR code only within 24 hours of the guest's last message. "
+                                 "The payment link was sent by the approved template; ask the guest to message the "
+                                 "resort's WhatsApp to receive the QR code.")
+    link = db.execute(select(PaymentLink).where(PaymentLink.booking_id == b.id, PaymentLink.status == "CREATED",
+                                                PaymentLink.expires_at > datetime.now(timezone.utc))
+                      .order_by(PaymentLink.id.desc()).limit(1)).scalar()
+    amount = money(link.amount) if link else default_amount(b)
+    if amount <= 0:
+        raise HTTPException(409, "Nothing is due on this booking")
+    upi = (resort.upi_ids or [None])[0]
+    nights = f"{b.check_in:%d %b %Y}" if b.package_code == "CORPORATE" else f"{b.check_in:%d %b} to {b.check_out:%d %b %Y}"
+    lines = [f"{resort.name}: booking {b.booking_reference} ({nights})", f"Amount to pay: ₹{amount:,.2f}"]
+    if link and link.short_url:
+        until = link.expires_at.astimezone(ZoneInfo(resort.timezone)).strftime("%d %b %Y, %I:%M %p")
+        lines.append(f"Pay online with this secure link: {link.short_url} (your dates are held until {until})")
+    upi_url = None
+    if upi:
+        upi_url = upi_link(upi["upi_id"], resort.name, amount, f"Booking {b.booking_reference}")
+        lines.append(f"{'Or scan' if link else 'Scan'} this QR code with any UPI app (GPay, PhonePe, Paytm, BHIM), "
+                     f"or pay to UPI ID {upi['upi_id']}. Please reply with the UPI reference number after paying.")
+    if not (link and link.short_url) and not upi_url:
+        raise HTTPException(409, "There is no open payment link and no UPI ID is set (Resort configuration > "
+                                 "Property details), so there is nothing to share")
+    body = "\n".join(lines)
+    sender = messaging.whatsapp_sender()
+    msg_id = (sender.send_image(to, qr_png(upi_url), body, f"upi-{b.booking_reference}.png") if upi_url
+              else sender.send_text(to, body))
+    _record(db, resort, b, to, "PAYMENT_SHARE", body, msg_id, upi_url, actor)
     write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="bookings", entity_id=b.booking_reference,
-                action="UPI_QR_SENT", before=None,
-                after={"amount": str(info["amount"]), "upi_id": info["upi_id"], "to": to, "message_id": msg_id})
-    return {"sent": True, "message_id": msg_id, "to": to, "amount": info["amount"], "upi_id": info["upi_id"]}
+                action="PAYMENT_SHARED_WHATSAPP", before=None,
+                after={"amount": str(amount), "to": to, "link": link.short_url if link else None,
+                       "qr": bool(upi_url), "message_id": msg_id})
+    return {"sent": True, "to": to, "amount": amount, "link": link.short_url if link else None, "qr": bool(upi_url),
+            "message_id": msg_id, "simulator": sim}

@@ -95,6 +95,7 @@ class ResortConfiguration(Base):
     offline_balance_methods: Mapped[str | None]
     resort_cancel_refund_percent: Mapped[Decimal]
     service_charges_taxable: Mapped[bool]
+    gst_enabled: Mapped[bool] = mapped_column(default=True)   # 9 Dec 2026: off = no GST on new quotes
     early_checkin_charge: Mapped[Decimal | None]
     late_checkout_charge: Mapped[Decimal | None]
     security_deposit_amount: Mapped[Decimal | None]
@@ -108,6 +109,14 @@ class ResortConfiguration(Base):
     personal_data_retention_years: Mapped[int | None]
     personal_data_retention_months: Mapped[int | None]
     manual_discount_max_percent: Mapped[Decimal | None]
+    # CR-8 (8 Dec 2026): corporate package (day outing, whole villa, price per person with food)
+    corporate_enabled: Mapped[bool] = mapped_column(default=False)
+    corporate_rate_per_person: Mapped[Decimal | None]
+    corporate_min_persons: Mapped[int | None]
+    corporate_max_persons: Mapped[int | None]
+    corporate_check_in_time: Mapped[time | None]
+    corporate_check_out_time: Mapped[time | None]
+    corporate_alcohol_policy: Mapped[str | None]
 
 
 class User(Base):

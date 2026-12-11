@@ -111,6 +111,7 @@ if (Test-Path $EnvFile) {
     $cfg = Read-EnvFile
 }
 
+Set-AdminApiSecret | Out-Null
 Write-Step 'Step 3 of 6: building and starting the system (the first time takes 5 to 15 minutes)'
 Invoke-Compose up -d --build
 Write-Ok 'Containers started'
@@ -122,6 +123,7 @@ if (-not (Wait-SystemReady 15)) {
 }
 Write-Ok 'Sign-in service and booking service are ready'
 Sync-SignInAddress
+Sync-AdminApi
 
 Write-Step 'Step 5 of 6: first administrator account'
 $admins = Invoke-InContainer 'db' 'sh' "psql -tA -U resort_migrator -d keycloak -c `"SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'lakshmi-resort'`""

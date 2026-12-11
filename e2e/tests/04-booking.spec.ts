@@ -215,7 +215,7 @@ test.describe.serial('Phase 2: booking engine', () => {
     await page.context().clearCookies()
     await page.evaluate(() => localStorage.clear())
     await login(page, 'admin1')
-    await page.getByRole('link', { name: 'Rooms & pricing' }).click()
+    await page.getByRole('link', { name: 'Villa & pricing' }).click()
     await expect(page.getByTestId('rooms-table')).toContainText('R1')
     await page.getByTestId('pl-start').fill(D1)
     await expect(page.getByTestId('price-grid')).toContainText('₹4,000')
@@ -243,7 +243,7 @@ test.describe.serial('Phase 2: booking engine', () => {
     await expect(page.getByTestId('detail-total')).toHaveText('₹4,570')
     await shot(page, 'E2E-27-c-existing-booking-unchanged')
     // Restore the test rate (as a new row again).
-    await page.getByRole('link', { name: 'Rooms & pricing' }).click()
+    await page.getByRole('link', { name: 'Villa & pricing' }).click()
     const r3 = page.getByTestId('rules-table').locator('tr', { hasText: 'Room 2 weekday' })
     await r3.locator('input').fill('4000')
     await r3.getByRole('button', { name: 'Save' }).click()

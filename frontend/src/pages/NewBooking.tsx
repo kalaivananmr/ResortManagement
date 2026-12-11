@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { ApiError, api, send } from '../api'
 import { QuoteView, StayForm, defaultStay, useRooms, type Quote, type Stay } from '../booking'
 import { Page, inr, useScrollIntoView } from '../ui'
+import { shareOnWhatsApp, sharedText, type Shared } from './UpiQr'
 
 type Held = { reference: string; status: string; price: { total: number }; allocation: { hold_expires_at: string }; payment_detail: { links: { url: string; amount: number; expires_at: string }[] } }
 
@@ -38,6 +39,7 @@ export default function NewBooking() {
     }).catch(() => null)
   }, [enquiryId])
   const [held, setHeld] = useState<Held | null>(null)
+  const [shared, setShared] = useState<Shared | null>(null)
   const [err, setErr] = useState('')
   const errRef = useScrollIntoView<HTMLDivElement>(err)
 
@@ -55,8 +57,9 @@ export default function NewBooking() {
     <Page title="New phone, WhatsApp or walk-in booking" subtitle="Uses the same availability and price list as the website. The booking is confirmed only after a verified payment (Phase 3).">
       {err && <div ref={errRef} className="banner bad" data-testid="staff-booking-error">{err}</div>}
       {new URLSearchParams(window.location.search).get('check_in') && !held && (
-        <div className="banner info" data-testid="from-calendar">Date picked on the availability calendar: check-in {stay.check_in}. Choose the rooms, nights and guests, then check the price.</div>
+        <div className="banner info" data-testid="from-calendar">Date picked on the availability calendar: check-in {stay.check_in}. Choose the nights and guests, then check the price.</div>
       )}
+      {shared && <div className="banner ok" data-testid="wa-shared">{sharedText(shared)}</div>}
       {held && (
         <div className="banner ok" data-testid="staff-hold-ok">
           Held as <Link to={`/bookings/${held.reference}`}><strong data-testid="staff-hold-ref">{held.reference}</strong></Link> — total {inr(held.price.total)}, status {held.status}.
@@ -64,7 +67,7 @@ export default function NewBooking() {
         </div>
       )}
       <div className="panel">
-        <h2>Stay</h2>
+        <h2>{stay.package === 'CORPORATE' ? 'Corporate day outing' : 'Stay'}</h2>
         <StayForm value={stay} onChange={(s) => { setStay(s); setQuote(null) }} rooms={rooms} />
         <button data-testid="staff-quote" style={{ marginTop: 12 }} onClick={() => run(async () => setQuote(await send<Quote>('POST', '/api/staff/quotes', { ...stay, ...discBody() })))}>
           Check availability and price
@@ -106,14 +109,30 @@ export default function NewBooking() {
           </div></>}
           <label className="row" style={{ margin: '14px 0' }}>
             <input type="checkbox" data-testid="terms-read" checked={read} onChange={(e) => setRead(e.target.checked)} />
-            I have read the terms and house rules to the guest and the guest accepted them.
+            I have read the {stay.package === 'CORPORATE' ? 'corporate package terms' : 'terms'} and house rules to the guest and the guest accepted them.
           </label>
-          <button data-testid="staff-hold" disabled={!read}
-            onClick={() => run(async () => setHeld(await api<Held>('/api/staff/bookings', {
-              method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-              body: JSON.stringify({ ...stay, ...discBody(), ...guest, ...link, email: guest.email || null, terms_read_to_guest: read, enquiry_id: enquiryId ? Number(enquiryId) : null }),
-            })))}>
-            {guest.channel === 'WALK_IN' ? 'Hold dates (pay at the desk)' : 'Hold dates and send payment link'}
+          <button data-testid="staff-hold" disabled={!read || !!held}
+            onClick={() => {
+              const hold = async () => {
+                const h = await api<Held>('/api/staff/bookings', {
+                  method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
+                  body: JSON.stringify({ ...stay, ...discBody(), ...guest, ...link, email: guest.email || null, terms_read_to_guest: read, enquiry_id: enquiryId ? Number(enquiryId) : null }),
+                })
+                setHeld(h)
+                return h
+              }
+              // 9 Dec 2026: with WhatsApp ticked, the payment link and the UPI QR code are shared on the guest's
+              // WhatsApp straight after the hold, and the WhatsApp simulator opens to show the message.
+              if (guest.channel === 'WALK_IN' || !link.send_whatsapp) return run(async () => { await hold() })
+              let ref = ''
+              return run(async () => {
+                setShared(await shareOnWhatsApp(async () => { ref = (await hold()).reference; return ref }, guest.full_name).catch((e) => {
+                  if (ref) throw new ApiError((e as ApiError).status ?? 0, `Dates held as ${ref}, but sharing on WhatsApp failed: ${(e as ApiError).message}`)
+                  throw e
+                }))
+              })
+            }}>
+            {guest.channel === 'WALK_IN' ? 'Hold dates (pay at the desk)' : link.send_whatsapp ? 'Hold dates and share link on WhatsApp' : 'Hold dates and send payment link'}
           </button>
         </div>
       )}

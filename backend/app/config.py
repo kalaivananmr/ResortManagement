@@ -12,6 +12,12 @@ class Settings(BaseSettings):
     oidc_issuer: str = "http://localhost:8180/realms/lakshmi-resort"
     oidc_jwks_url: str = ""  # defaults to {issuer}/protocol/openid-connect/certs
     oidc_client_id: str = "resort-web"
+    # CR-11: staff accounts created from the User access page. The booking service uses its own Keycloak client
+    # (client-credentials, user management of this realm only). Empty secret = the feature is switched off.
+    keycloak_base_url: str = "http://localhost:8180"        # production: http://keycloak:8080/auth (inside Docker)
+    keycloak_realm: str = "lakshmi-resort"
+    keycloak_admin_api_client: str = "resort-admin-api"
+    keycloak_admin_api_secret: str = "dev-only-keycloak-admin-api-secret"
 
     resort_code: str = "LAKSHMI"
     cors_origins: str = "http://localhost:5180"
@@ -26,6 +32,9 @@ class Settings(BaseSettings):
 
     hold_expiry_interval_seconds: int = 30  # B8.10: expire holds every 30-60 s
     outbox_interval_seconds: int = 5        # B8.10: outbox dispatcher every 5-10 s
+    # Ask the payment gateway about open payment links and checkout orders (0 = off). Makes UPI and card payments
+    # confirm bookings automatically even when webhooks cannot reach the server (office-only installations).
+    payment_poll_interval_seconds: int = 60
 
     # Payments (D-40 decided: Razorpay). Until live keys are configured, the Razorpay
     # SIMULATOR is used: a test checkout page that sends signed Razorpay-format webhooks.

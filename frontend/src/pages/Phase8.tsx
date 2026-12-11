@@ -103,7 +103,7 @@ export function MyBookings() {
                     <div className="row" style={{ justifyContent: 'space-between' }}>
                       <strong>{b.reference}</strong><span className={`badge st-${b.status}`}>{b.status.replace(/_/g, ' ')}</span>
                     </div>
-                    <div>{b.whole_resort ? 'Whole resort' : b.rooms} · {fmtDate(b.check_in)} → {fmtDate(b.check_out)} · {b.guest_count} guests</div>
+                    <div>{b.whole_resort ? 'Whole villa' : b.rooms} · {fmtDate(b.check_in)} → {fmtDate(b.check_out)} · {b.guest_count} guests</div>
                     <div>Total {inr(b.total_amount)}{Number(b.discount_amount) > 0 ? ` (discount ${inr(b.discount_amount)})` : ''}{Number(b.amount_due) > 0 ? ` · due ${inr(b.amount_due)}` : ''}</div>
                     <button className="secondary" data-testid={`my-open-${b.reference}`} aria-expanded={open === b.reference}
                       onClick={() => setOpen(open === b.reference ? null : b.reference)}>{open === b.reference ? 'Hide details' : 'Details, payment and requests'}</button>

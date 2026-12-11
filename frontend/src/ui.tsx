@@ -21,6 +21,9 @@ export type Branding = {
   /** CR-6: false = rooms are not let separately; every booking is for the whole property. */
   rooms_bookable_separately: boolean
   address: string | null; gstin: string | null; upi_ids: { upi_id: string; label: string | null }[]
+  /** CR-8: the corporate package (day outing) when the administrator offers it, else null. */
+  corporate: { rate_per_person: number; min_persons: number; max_persons: number; start: string; end: string
+    alcohol_policy: 'OUTSIDE_ALLOWED' | 'NOT_PERMITTED' } | null
 }
 let brandingPromise: Promise<Branding> | null = null
 export function useBranding(): Branding | null {

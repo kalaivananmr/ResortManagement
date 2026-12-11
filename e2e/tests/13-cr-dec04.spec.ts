@@ -120,7 +120,7 @@ test.describe.serial('Change requests of 4 Dec 2026', () => {
 
   test('E2E-CR10-01 form fields in one row line up even when a label wraps onto two lines', async ({ page }) => {
     await login(page, 'admin1')
-    for (const link of ['Resort configuration', 'Rooms & pricing']) {
+    for (const link of ['Resort configuration', 'Villa & pricing']) {
       await page.getByRole('link', { name: link }).click()
       await page.locator('.grid > .field').first().waitFor()
       const boxes = await page.locator('.grid > .field').evaluateAll((els) => els.map((el) => {

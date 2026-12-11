@@ -318,8 +318,7 @@ def _quote(db: Session, resort: Resort, ctx: dict, s: dict, ages: list[int]) -> 
     when = f"from {_fmt(ci)} to {_fmt(co)}"
     if s.get("whole"):
         if taken:
-            names = ", ".join(r.room_name for r in free) or "none"
-            return Outcome([f"Sorry, the whole resort is not free {when}. Rooms still free: {names}. Send other dates, "
+            return Outcome([f"Sorry, the whole {resort.property_type.lower()} is not free {when}. Send other dates, "
                             f"or reply STAFF."], context=ctx,
                            enquiry={**_enq(s, ages), "availability_result": "Not available for these dates"})
         chosen, whole = rooms, True
@@ -348,7 +347,7 @@ def _quote(db: Session, resort: Resort, ctx: dict, s: dict, ages: list[int]) -> 
         chosen, whole = sorted(chosen, key=lambda r: (r.sort_order, r.id)), False
     q = build_quote(db, resort, StayRequest(check_in=ci, check_out=co, adults=adults, child_ages=ages,
                                             room_ids=[] if whole else [r.id for r in chosen], whole_resort=whole))
-    names = "The whole resort" if whole else " and ".join(r.room_name for r in chosen)
+    names = f"The whole {resort.property_type.lower()}" if whole else " and ".join(r.room_name for r in chosen)
     cfg = effective_config(db, resort.id)
     params = {"check_in": ci.isoformat(), "check_out": co.isoformat(), "adults": adults}
     if ages:

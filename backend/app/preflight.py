@@ -17,6 +17,7 @@ DEV_DEFAULTS = {
     "RAZORPAY_WEBHOOK_SECRET": "dev-only-razorpay-webhook-secret",
     "WHATSAPP_APP_SECRET": "dev-only-whatsapp-app-secret",
     "WHATSAPP_VERIFY_TOKEN": "dev-only-whatsapp-verify-token",
+    "KEYCLOAK_ADMIN_API_SECRET": "dev-only-keycloak-admin-api-secret",
 }
 DEV_DB_PASSWORDS = ("runtime_dev_pw", "migrator_dev_pw")
 
@@ -45,6 +46,8 @@ def problems(s: Settings = settings) -> list[str]:
     for name, url in (("DATABASE_URL", s.database_url), ("MIGRATION_DATABASE_URL", s.migration_database_url)):
         if any(pw in url for pw in DEV_DB_PASSWORDS):
             out.append(f"{name} uses a development database password")
+    if s.keycloak_admin_api_secret:   # empty = staff accounts are added with the installation tools only
+        secret("KEYCLOAK_ADMIN_API_SECRET", s.keycloak_admin_api_secret, 24)
     if s.otp_dev_echo:
         out.append("OTP_DEV_ECHO must be false in production (it shows guests' one-time codes on the page)")
     for name, url in (("PUBLIC_WEB_URL", s.public_web_url), ("PUBLIC_API_URL", s.public_api_url),

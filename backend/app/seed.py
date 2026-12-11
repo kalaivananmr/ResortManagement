@@ -40,8 +40,9 @@ ROLE_PERMS = {
     "GUEST": GUEST_PERMS,
     "RESERVATIONS": EMPLOYEE_PERMS,
     "FRONT_DESK": EMPLOYEE_PERMS + ["invoice.issue", "id_document.view"],
-    "ACCOUNTS": EMPLOYEE_PERMS + ["invoice.issue", "finance.reconcile"],
-    "ADMIN": EMPLOYEE_PERMS + ADMIN_ONLY + ["invoice.issue", "finance.reconcile", "checkin.override",
+    "ACCOUNTS": EMPLOYEE_PERMS + ["invoice.issue", "finance.reconcile", "accounts.manage"],
+    "ADMIN": EMPLOYEE_PERMS + ADMIN_ONLY + ["invoice.issue", "finance.reconcile", "accounts.manage", "expenses.enter",
+                                            "checkin.override",
                                             "id_document.view"],
 }
 
@@ -89,6 +90,9 @@ CONFIG_V1 = dict(
     chatbot_enabled=True, chatbot_unanswered_limit=2,                                  # TEST DATA
     personal_data_retention_years=1, personal_data_retention_months=5,                 # D-38: TEST DATA (1 y 5 m)
     manual_discount_max_percent=Decimal("10"),                                         # D-34: TEST DATA
+    # CR-8 corporate package: the agreed rate; offered only when the administrator switches it on
+    corporate_rate_per_person=Decimal("1800"), corporate_check_in_time=time(9, 0), corporate_check_out_time=time(18, 0),
+    corporate_alcohol_policy="NOT_PERMITTED",
     # standard_guest_count NULL = sum of the rooms' standard counts.
 )
 
@@ -118,11 +122,21 @@ TAXES = [  # name, rate, band min, band max
     ("CGST", "9", "7500.01", None), ("SGST", "9", "7500.01", None),
 ]
 
+CORPORATE_TERMS_V1 = """Corporate package - terms and conditions
+
+1. The corporate package is a day outing. The whole {{resort_name}} is reserved for your group on the booked day, from {{corporate_check_in_time}} to {{corporate_check_out_time}}. There is no overnight stay.
+2. The price is {{corporate_rate_per_person}} per person for the day, food included, plus applicable taxes.
+3. The booking is for at least {{corporate_min_persons}} and at most {{corporate_max_persons}} persons.
+4. Alcohol: {{corporate_alcohol_rule}}
+5. The group leader is responsible for the conduct of the group and for any damage to the property.
+6. Payments, cancellations and refunds follow the resort's booking terms.
+"""   # same text as migration 0017 (CR-8)
+
 TERMS_V1 = """# Terms and Conditions - {{resort_name}} (DRAFT v1)
 
 *Placeholder text for the test environment. The final wording is to be supplied by the business.*
 
-1. Rooms can be booked separately, or the whole resort can be booked together. Check-in is from {{check_in_time}} and check-out is by {{check_out_time}}.
+1. The villa is booked as a whole. Check-in is from {{check_in_time}} and check-out is by {{check_out_time}}.
 2. A booking is confirmed only after the payment is verified by the resort.
 3. The advance payment is non-refundable. Cancellations follow the cancellation policy shown at booking.
 4. Guests must follow the house rules.
@@ -146,8 +160,8 @@ def _main(reset: bool) -> None:
                            "role_permissions, roles, payment_webhook_events, resorts RESTART IDENTITY CASCADE"))
         rid = c.execute(text("SELECT id FROM resorts WHERE code = :c"), {"c": settings.resort_code}).scalar()
         if rid is None:
-            rid = c.execute(text("INSERT INTO resorts (name, code, timezone) VALUES "
-                                 "('Lakshmi Resort', :c, 'Asia/Kolkata') RETURNING id"),
+            rid = c.execute(text("INSERT INTO resorts (name, code, timezone, property_type) VALUES "
+                                 "('Lakshmi Resort', :c, 'Asia/Kolkata', 'Villa') RETURNING id"),
                             {"c": settings.resort_code}).scalar()
         for code, name in ROLES.items():
             c.execute(text("INSERT INTO roles (resort_id, role_code, role_name) VALUES (:r, :c, :n) "
@@ -165,7 +179,8 @@ def _main(reset: bool) -> None:
                       {"resort_id": rid, **CONFIG_V1})
         house_rules = (Path(__file__).parent / "seed_data" / "house_rules_v1.md").read_text(encoding="utf-8")
         eff = datetime(2026, 11, 1, tzinfo=timezone.utc)
-        for doc, content in (("TERMS", TERMS_V1), ("HOUSE_RULES", house_rules), ("PRIVACY_NOTICE", PRIVACY_V1)):
+        for doc, content in (("TERMS", TERMS_V1), ("HOUSE_RULES", house_rules), ("PRIVACY_NOTICE", PRIVACY_V1),
+                             ("CORPORATE_TERMS", CORPORATE_TERMS_V1)):
             c.execute(text("INSERT INTO terms_versions (resort_id, document_type, version_label, content, "
                            "effective_from) VALUES (:r, :d, 'v1', :t, :e) "
                            "ON CONFLICT (resort_id, document_type, version_label) DO NOTHING"),
@@ -257,8 +272,8 @@ ARTICLES = [  # topic, keywords, approved answer (no prices: prices come only fr
      "Lakshmi Resort, No. 1 Test Road, Test Village, Tamil Nadu 600001 (test address). Map: "
      "https://maps.google.com/?q=Lakshmi+Resort . The nearest railway station is Test Junction, 12 km away; taxis are available."),
     ("Facilities", "facilities, facility, pool, swimming, wifi, wi-fi, parking, amenities, garden",
-     "The resort has three rooms, a swimming pool (open 7:00 AM to 8:00 PM; children under 12 must be supervised), "
-     "free Wi-Fi, parking and a garden. You can book one room, several rooms or the whole resort."),
+     "The villa is booked as a whole, with a swimming pool (open 7:00 AM to 8:00 PM; children under 12 must be "
+     "supervised), free Wi-Fi, parking and a garden."),
     ("Food", "food, meal, meals, breakfast, lunch, dinner, menu, restaurant, vegetarian, kitchen",
      "We serve breakfast, lunch and dinner from our own kitchen, with South Indian, North Indian and other options. "
      "You choose the meals for each day when you book on our website; meal choices close 24 hours before check-in. "

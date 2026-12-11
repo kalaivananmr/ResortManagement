@@ -2,7 +2,8 @@
 // refund approvals, reconciliation, and printable receipts / tax invoices / credit notes.
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ApiError, api, send } from '../api'
+import { ApiError, api, printPage, send } from '../api'
+import { openWhatsApp } from '../share'
 import { fmtDate } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 
@@ -38,6 +39,10 @@ export function PaymentPanel({ reference, status, pd, docs, checkOut, reload }: 
     }
   }
   const confirmed = status === 'CONFIRMED'
+  // 10 Dec 2026: the balance and the food bill are also collected at the desk while the guest is staying,
+  // and the bill (tax invoice) is made at check-out.
+  const staying = confirmed || status === 'CHECKED_IN'
+  const billable = staying || status === 'CHECKED_OUT'
   const invoiced = docs.some((d) => d.type === 'INVOICE')
   return (
     <div className="panel" data-testid="payment-panel">
@@ -77,9 +82,9 @@ export function PaymentPanel({ reference, status, pd, docs, checkOut, reload }: 
         </table>
       )}
 
-      {confirmed && Number(pd.amount_due) > 0 && (
+      {staying && Number(pd.amount_due) > 0 && (
         <div className="action-row">
-          {can(me, 'payment_link.manage') && (
+          {confirmed && can(me, 'payment_link.manage') && (
             <button className="secondary" data-testid="send-balance-link"
               onClick={() => run(() => send('POST', `/api/staff/bookings/${reference}/payment-link`, { send_whatsapp: true, send_email: false }), 'Balance payment link sent by WhatsApp.')}>
               Send balance link (WhatsApp)
@@ -104,7 +109,7 @@ export function PaymentPanel({ reference, status, pd, docs, checkOut, reload }: 
         <tbody>{docs.map((d) => <tr key={d.id}><td>{d.type === 'INVOICE' ? 'Tax invoice' : 'Credit note'}</td><td className="mono">{d.number}</td><td>{fmtDateTime(d.issued_at)}</td>
           <td className="num">{inr(d.total_amount)}</td><td>{d.printed_count}</td><td><Link data-testid={`print-${d.number}`} to={`/documents/${d.id}/print`}>{d.printed_count ? 'Reprint (duplicate)' : 'Print'}</Link></td></tr>)}</tbody>
       </table>
-      {confirmed && !invoiced && can(me, 'invoice.issue') && (
+      {billable && !invoiced && can(me, 'invoice.issue') && (
         <button style={{ marginTop: 10 }} data-testid="issue-invoice"
           onClick={() => run(() => send('POST', `/api/staff/bookings/${reference}/invoice`, {}), 'Tax invoice issued.')}>
           Issue tax invoice (at check-out, {fmtDate(checkOut)})
@@ -278,7 +283,7 @@ export function Reconciliation() {
 type Printed = {
   id: number; type: string; number: string; issued_at: string; taxable_amount: number; tax_amount: number; total_amount: number; copy_label: string; print_number: number
   details: {
-    title: string; seller: { legal_name: string; trade_name: string; gstin: string; address: string; state: string; state_code: string }
+    title: string; seller: { legal_name: string; trade_name: string; gstin: string | null; address: string; state: string; state_code: string | null }
     buyer: { name: string; mobile: string; email: string | null }; place_of_supply?: string; sac?: string; reverse_charge?: string
     stay: { reference: string; check_in: string; check_out: string; nights: number; guests: number }
     lines?: { date: string; description: string; sac: string; quantity: string; rate: string; amount: string; tax: string }[]
@@ -300,12 +305,20 @@ export function DocumentPrint() {
   const d = doc.details
   return (
     <div>
-      <div className="row no-print" style={{ marginBottom: 12 }}><Link to={`/bookings/${d.stay.reference}`}>← Back to booking</Link><span className="spacer" /><button onClick={() => window.print()}>Print</button></div>
+      <div className="row no-print" style={{ marginBottom: 12 }}><Link to={`/bookings/${d.stay.reference}`}>← Back to booking</Link><span className="spacer" />
+        <button className="secondary" data-testid="doc-share-wa" onClick={() => openWhatsApp(d.buyer.mobile, [
+          `*${d.seller.trade_name || d.seller.legal_name}* - ${d.title}`, `${doc.type === 'INVOICE' ? 'Invoice' : 'Credit note'} no. ${doc.number}, ${fmtDate(doc.issued_at.slice(0, 10))}`,
+          `Booking ${d.stay.reference}, ${fmtDate(d.stay.check_in)} to ${fmtDate(d.stay.check_out)}`, '',
+          ...(d.lines ?? []).map((l) => `${fmtDate(l.date)} ${l.description}: ${inr(l.amount)}`), '',
+          `Taxable value: ${inr(doc.taxable_amount)}`, ...(d.taxes ?? []).map((t) => `${t.tax_name} @ ${Number(t.rate)}%: ${inr(t.amount)}`),
+          `*Total: ${inr(doc.total_amount)}*`, ...(d.amount_paid ? [`Paid: ${inr(d.amount_paid)}`] : []),
+          ...(d.amount_due ? [`*Balance due: ${inr(d.amount_due)}*`] : []), '', 'Thank you for staying with us.'].join('\n'))}>Share on WhatsApp</button>
+        <button onClick={() => printPage(`${doc.number}`)}>Print / PDF</button></div>
       <div className="doc-print" data-testid="doc-print">
         <div className="copy" data-testid="doc-copy">{doc.copy_label}</div>
         <h1>{d.title}</h1>
         <div className="two-col">
-          <div><strong>{d.seller.legal_name}</strong><br />({d.seller.trade_name})<br />{d.seller.address}<br />GSTIN: <span data-testid="doc-gstin">{d.seller.gstin}</span><br />State: {d.seller.state} ({d.seller.state_code})</div>
+          <div><strong>{d.seller.legal_name}</strong><br />({d.seller.trade_name})<br />{d.seller.address}{d.seller.gstin && <><br />GSTIN: <span data-testid="doc-gstin">{d.seller.gstin}</span></>}{d.seller.state && <><br />State: {d.seller.state}{d.seller.state_code ? ` (${d.seller.state_code})` : ''}</>}</div>
           <div style={{ textAlign: 'right' }}>{doc.type === 'INVOICE' ? 'Invoice' : 'Credit note'} no. <strong data-testid="doc-number">{doc.number}</strong><br />Date: {fmtDateTime(doc.issued_at)}<br />
             {d.original_invoice && <>Against invoice {d.original_invoice} ({d.original_invoice_date})<br /></>}
             {d.place_of_supply && <>Place of supply: {d.place_of_supply}<br /></>}{d.reverse_charge && <>Reverse charge: {d.reverse_charge}</>}</div>
@@ -349,7 +362,13 @@ export function ReceiptView() {
   if (!data) return null
   return (
     <div>
-      <div className="row no-print" style={{ marginBottom: 12 }}><Link to={`/bookings/${reference}`}>← Back to booking</Link><span className="spacer" /><button onClick={() => window.print()}>Print</button></div>
+      <div className="row no-print" style={{ marginBottom: 12 }}><Link to={`/bookings/${reference}`}>← Back to booking</Link><span className="spacer" />
+        <button className="secondary" data-testid="receipt-share-wa" onClick={() => openWhatsApp(data.customer.mobile, [
+          `*${data.resort.legal_name ?? data.resort.name}* - Payment receipt ${data.receipt_number}`,
+          `Received from ${data.customer.name}: *${inr(data.payment.amount)}* by ${data.payment.method}${data.payment.reference ? ` (ref. ${data.payment.reference})` : ''}`,
+          `Booking ${data.booking.reference}, ${fmtDate(data.booking.check_in)} to ${fmtDate(data.booking.check_out)}`,
+          `Booking total ${inr(data.booking.total)} · paid to date ${inr(data.amount_paid_to_date)} · balance ${inr(data.amount_due)}`, '', 'Thank you.'].join('\n'))}>Share on WhatsApp</button>
+        <button onClick={() => printPage(`Receipt ${data.receipt_number}`)}>Print / PDF</button></div>
       <div className="doc-print" data-testid="receipt">
         <h1>PAYMENT RECEIPT</h1>
         <p><strong>{data.resort.legal_name ?? data.resort.name}</strong>{data.resort.gstin ? ` · GSTIN ${data.resort.gstin}` : ''}<br />{data.resort.address}</p>

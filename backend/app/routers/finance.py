@@ -1,13 +1,15 @@
-"""/api/finance: daily reconciliation (A6.7, B8.13, A16-28, A16-35). Accounts and Administrator."""
+"""/api/finance: daily reconciliation (A6.7, B8.13, A16-28, A16-35) and the accounts (10 Dec 2026).
+Accounts and Administrator."""
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_resort, require_employee, require_permission
 from app.db import get_db
-from app.services import reconciliation
+from app.services import accounts, reconciliation
 from app.services.config_service import resort_today
 
 router = APIRouter(prefix="/api/finance", tags=["finance"], dependencies=[Depends(require_employee)])
@@ -39,3 +41,38 @@ class ResolveIn(BaseModel):
 def resolve(item_id: int, body: ResolveIn, db: Session = Depends(get_db), user: CurrentUser = Recon):
     i = reconciliation.resolve(db, get_resort(db), item_id, user.user_id, body.notes, body.write_off)
     return {"id": i.id, "status": i.status}
+
+
+# ---------------------------------------------------------------- accounts (change request of 10 Dec 2026)
+
+Acc = Depends(require_permission("accounts.manage"))
+
+
+@router.get("/accounts/month")
+def accounts_month(month: str = Query(pattern=r"^\d{4}-\d{2}$"), db: Session = Depends(get_db),
+                   _: CurrentUser = Acc):
+    """Income, expenses and net profit or loss for one month (India dates, cash basis)."""
+    return accounts.month_report(db, get_resort(db), month)
+
+
+@router.get("/accounts/year")
+def accounts_year(fy: int | None = Query(default=None, ge=2020, le=2100), format: str = "json",
+                  db: Session = Depends(get_db), _: CurrentUser = Acc):
+    """Financial year summary, 1 April to 31 March (fy=2026 is FY 2026-27). format=csv for the accountant."""
+    resort = get_resort(db)
+    rep = accounts.year_report(db, resort, fy if fy is not None else accounts.fy_of(accounts.today(resort)))
+    if format == "csv":
+        return Response(accounts.year_csv(rep), media_type="text/csv", headers={
+            "Content-Disposition": f'attachment; filename="profit_and_loss_FY{rep["financial_year"]}.csv"'})
+    return rep
+
+
+@router.post("/accounts/expenses", status_code=201)
+def add_expense(body: accounts.ExpenseIn, db: Session = Depends(get_db), user: CurrentUser = Acc):
+    return accounts.add_expense(db, get_resort(db), body, user.user_id)
+
+
+@router.post("/accounts/expenses/{eid}/void")
+def void_expense(eid: int, body: accounts.VoidIn, db: Session = Depends(get_db), user: CurrentUser = Acc):
+    """A mistake is voided with a reason (and entered again); expenses are never edited or deleted."""
+    return accounts.void_expense(db, get_resort(db), eid, body.reason, user.user_id)

@@ -11,7 +11,7 @@ from sqlalchemy import text
 from app.config import settings
 from app.db import SessionLocal, engine
 from app.routers import (admin, admin_pricing, booking, changes, common, finance, food_api, operations_api, whatsapp_api,
-                         phase8_api,
+                         mobile_api, phase8_api,
                          payments_api, staff)
 from app.services import health as health_service
 from app.services.audit import correlation_id_var
@@ -38,6 +38,18 @@ def run_outbox_once() -> int:
         return n
 
 
+def run_payment_poll_once() -> dict:
+    """Ask the gateway about open payments (outgoing calls only); confirms bookings paid by UPI, card etc.
+    even when the gateway's webhooks cannot reach this server."""
+    from app.auth import get_resort
+    with SessionLocal() as db:
+        out = payments.poll_gateway(db, get_resort(db))
+        db.commit()
+        if out.get("recorded") or out.get("errors"):
+            log.info("payment check: %s", out)
+        return out
+
+
 def run_hourly_once() -> None:
     """B8.10: pending-bill flagging (item 3) and yesterday's reconciliation if not yet run."""
     from datetime import timedelta
@@ -52,8 +64,8 @@ def run_hourly_once() -> None:
         resort = get_resort(db)
         from app.services import reminders
         reminders.run(db, resort)                # A12.4 reminders (deduplicated)
-        from app.services import privacy
-        privacy.daily_retention(db, resort)      # D-38: anonymise once a day
+        # CR-10 (8 Dec 2026): guest records and their mobile sign-in are kept; no automatic anonymisation.
+        # A guest's own deletion request is still handled by the administrator (privacy requests).
         day = resort_today(db, resort.id) - timedelta(days=1)
         if not db.execute(sa_text("SELECT 1 FROM resort_app.reconciliation_runs WHERE settlement_date = :d"),
                           {"d": day}).first():
@@ -79,6 +91,9 @@ async def lifespan(_app: FastAPI):
         tasks = [asyncio.create_task(_loop(run_expiry_once, settings.hold_expiry_interval_seconds, "hold expiry")),
                  asyncio.create_task(_loop(run_outbox_once, settings.outbox_interval_seconds, "outbox")),
                  asyncio.create_task(_loop(run_hourly_once, 3600, "hourly jobs"))]
+        if settings.payment_poll_interval_seconds > 0:
+            tasks.append(asyncio.create_task(_loop(run_payment_poll_once, settings.payment_poll_interval_seconds,
+                                                   "payment check")))
     yield
     for t in tasks:
         t.cancel()
@@ -86,7 +101,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Lakshmi Resort Booking Management API",
-    version="1.2.0",
+    version="1.3.0",
     description="Resort Booking Management System (spec v2.0, Phases 1-8, version 1.1 and the change requests of 4 Dec 2026).",
     lifespan=lifespan,
     # Production: no public API explorer (the endpoints are for the portal, not for browsing).
@@ -160,3 +175,5 @@ if settings.simulators_allowed:
 app.include_router(phase8_api.my)
 app.include_router(phase8_api.admin)
 app.include_router(phase8_api.staff)
+app.include_router(mobile_api.staff)
+app.include_router(mobile_api.admin)

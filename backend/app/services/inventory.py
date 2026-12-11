@@ -111,7 +111,7 @@ def insert_allocation(db: Session, alloc: InventoryAllocation, room_ids: list[in
         sp.rollback()
         name = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
         if name == ROOM_CONFLICT:
-            raise HTTPException(409, {"message": f"The selected room(s) are not available for these dates ({what})",
+            raise HTTPException(409, {"message": f"The villa is not available for these dates ({what})",
                                       "constraint": name}) from exc
         raise
 

@@ -40,7 +40,7 @@ EDITABLE_FIELDS = [
     # Phase 4 (D-18)
     "resort_cancel_refund_percent",
     # Phase 5 (D-20, D-21, D-22, D-23; GST on service charges configurable)
-    "service_charges_taxable", "early_checkin_charge", "late_checkout_charge", "security_deposit_amount",
+    "service_charges_taxable", "gst_enabled", "early_checkin_charge", "late_checkout_charge", "security_deposit_amount",
     "id_copy_retention_days", "late_arrival_alert_hours",
     # Phase 6 (item 7)
     "food_late_change_allowed",
@@ -50,6 +50,9 @@ EDITABLE_FIELDS = [
     "personal_data_retention_years", "personal_data_retention_months", "manual_discount_max_percent",
     # Change requests of 4 Dec 2026 (CR-6 room split by configuration, CR-7 advance flat or percent)
     "rooms_bookable_separately", "advance_type",
+    # CR-8 (8 Dec 2026): corporate package
+    "corporate_enabled", "corporate_rate_per_person", "corporate_min_persons", "corporate_max_persons",
+    "corporate_check_in_time", "corporate_check_out_time", "corporate_alcohol_policy",
 ]
 
 
@@ -110,6 +113,7 @@ class ConfigValues(BaseModel):
     offline_balance_methods: Literal["UPI", "CASH", "UPI_CASH"] | None = None
     resort_cancel_refund_percent: Decimal = Field(default=Decimal("100"), ge=0, le=100)
     service_charges_taxable: bool = False
+    gst_enabled: bool = True
     early_checkin_charge: Decimal | None = Field(default=None, ge=0)
     late_checkout_charge: Decimal | None = Field(default=None, ge=0)
     security_deposit_amount: Decimal | None = Field(default=None, gt=0)
@@ -125,9 +129,27 @@ class ConfigValues(BaseModel):
     manual_discount_max_percent: Decimal | None = Field(default=None, gt=0, le=100)
     rooms_bookable_separately: bool = False
     advance_type: Literal["FLAT", "PERCENT"] = "FLAT"
+    corporate_enabled: bool = False
+    corporate_rate_per_person: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    corporate_min_persons: int | None = Field(default=None, gt=0, le=1000)
+    corporate_max_persons: int | None = Field(default=None, gt=0, le=1000)
+    corporate_check_in_time: time | None = None
+    corporate_check_out_time: time | None = None
+    corporate_alcohol_policy: Literal["OUTSIDE_ALLOWED", "NOT_PERMITTED"] | None = None
 
     @model_validator(mode="after")
     def _cross_field(self):
+        if self.corporate_enabled and None in (self.corporate_rate_per_person, self.corporate_min_persons,
+                                               self.corporate_max_persons, self.corporate_check_in_time,
+                                               self.corporate_check_out_time, self.corporate_alcohol_policy):
+            raise ValueError("To offer the corporate package, set its rate per person, minimum and maximum persons, "
+                             "check-in and check-out times and alcohol rule")
+        if (self.corporate_min_persons and self.corporate_max_persons
+                and self.corporate_max_persons < self.corporate_min_persons):
+            raise ValueError("Corporate package: maximum persons cannot be below the minimum")
+        if (self.corporate_check_in_time and self.corporate_check_out_time
+                and self.corporate_check_out_time <= self.corporate_check_in_time):
+            raise ValueError("Corporate package: check-out time must be after check-in time (same day)")
         if self.advance_type == "PERCENT" and not (0 < self.advance_amount <= 100):
             raise ValueError("A percentage advance must be more than 0 and at most 100")
         if self.min_nights and self.max_nights and self.max_nights < self.min_nights:
@@ -209,10 +231,21 @@ def effective_config(db: Session, resort_id: int, on: date | None = None) -> Res
     return cfg
 
 
+WHOLE_VILLA_ONLY = "Rooms are not booked separately any more: guests and staff book the whole villa only"
+
+
+def _refuse_room_split(values: ConfigValues, already_on: bool) -> None:
+    """9 Dec 2026: the room-wise split was removed. Nobody can switch it on; a value that is already on
+    (an installation not yet migrated) may be saved unchanged."""
+    if values.rooms_bookable_separately and not already_on:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, WHOLE_VILLA_ONLY)
+
+
 def update_config(db: Session, resort: Resort, config_id: int, values: ConfigValues, actor_id: int) -> ResortConfiguration:
     cfg = db.get(ResortConfiguration, config_id)
     if cfg is None or cfg.resort_id != resort.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Configuration not found")
+    _refuse_room_split(values, cfg.rooms_bookable_separately)
     before = snapshot(cfg)
     for k, v in values.model_dump().items():
         setattr(cfg, k, v)
@@ -233,6 +266,11 @@ def create_version(db: Session, resort: Resort, values: ConfigValues, effective_
                    effective_to: date | None, close_previous: bool, actor_id: int) -> ResortConfiguration:
     if effective_to and effective_to < effective_from:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Effective-to date is before effective-from date")
+    try:
+        on_now = effective_config(db, resort.id).rooms_bookable_separately
+    except HTTPException:   # no configuration in force yet
+        on_now = False
+    _refuse_room_split(values, on_now)
     now = datetime.now(timezone.utc)
     if close_previous:
         prev = db.scalar(select(ResortConfiguration).where(

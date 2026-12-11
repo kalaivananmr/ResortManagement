@@ -2,9 +2,11 @@
 . (Join-Path $PSScriptRoot 'common.ps1')
 Write-Step 'Starting Lakshmi Resort'
 Assert-Docker
+Set-AdminApiSecret | Out-Null
 Invoke-Compose up -d
 if (Wait-SystemReady 10) {
     Sync-SignInAddress
+    Sync-AdminApi
     $cfg = Read-EnvFile
     Write-Ok "Ready: $($cfg['SITE_URL'])"
 } else {

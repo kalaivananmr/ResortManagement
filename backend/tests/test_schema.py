@@ -45,6 +45,12 @@ PHASE2_TABLES = {
     "room_types": {"id", "resort_id", "type_name", "description", "size_sqft", "max_guests", "standard_guest_count",
                    "is_active", "created_at", "updated_at"},
     "user_menu_access": {"user_id", "menu_code", "granted", "updated_by_user_id", "updated_at"},
+    # 10 Dec 2026 accounts (migration 0021)
+    "expenses": {"id", "resort_id", "expense_date", "category", "amount", "paid_to", "payment_mode", "bill_reference",
+                 "note", "created_by_user_id", "created_at", "voided_at", "voided_by_user_id", "void_reason"},
+    # 10 Dec 2026 mobile apps (migration 0022)
+    "app_keys": {"id", "resort_id", "app_code", "user_id", "key_hash", "key_hint", "created_by_user_id", "created_at",
+                 "revoked_at", "revoked_by_user_id", "last_used_at"},
     "retention_runs": {"id", "resort_id", "cutoff_date", "customers_anonymised", "ran_at"},
     "backup_runs": {"id", "kind", "started_at", "finished_at", "succeeded", "details"},
     "security_events": {"id", "event_type", "source", "details", "created_at"},
@@ -58,7 +64,8 @@ PHASE2_COLUMNS = {
     "inventory_allocations": {"client_ip", "device_id"},
     "bookings": {"whole_resort", "rounding_adjustment", "price_list_as_of", "customer_mobile_verified",
                  "discount_rule_id", "discount_code", "manual_discount_percent", "manual_discount_reason",
-                 "discount_by_user_id"},
+                 "discount_by_user_id",
+                 "package_code"},   # 8 Dec 2026 CR-8 corporate package (migration 0017)
     "booking_price_lines": {"room_id", "tax_detail", "amendment_id", "discount_amount"},
     "enquiries": {"booking_id", "request_type", "adults", "child_ages", "room_ids", "whole_resort",
                   "food_requirements", "availability_result", "quoted_total", "quoted_at", "follow_up_at", "remarks"},
@@ -72,7 +79,11 @@ PHASE2_COLUMNS = {
                              "food_late_change_allowed", "staff_hours_start", "staff_hours_end",
                              "chatbot_enabled", "chatbot_unanswered_limit", "personal_data_retention_years",
                              "personal_data_retention_months", "manual_discount_max_percent",
-                             "rooms_bookable_separately", "advance_type"},   # 4 Dec 2026 CR-6, CR-7
+                             "rooms_bookable_separately", "advance_type",   # 4 Dec 2026 CR-6, CR-7
+                             "corporate_enabled", "corporate_rate_per_person", "corporate_min_persons",
+                             "corporate_max_persons", "corporate_check_in_time", "corporate_check_out_time",
+                             "corporate_alcohol_policy",   # 8 Dec 2026 CR-8 (migration 0017)
+                             "gst_enabled"},   # 9 Dec 2026 GST switch (migration 0020)
     "data_subject_requests": {"channel", "details", "due_at", "recorded_by_user_id"},
     "booking_food_selections": {"updated_at", "updated_by_user_id"},
     "whatsapp_conversations": {"bot_context", "assigned_user_id", "handover_at", "closed_at", "updated_at"},
@@ -104,7 +115,7 @@ def test_schema_matches_consolidated_spec(runtime_tx):
     assert set(actual) == set(expected), f"table mismatch: {set(actual) ^ set(expected)}"
     for t, cols in expected.items():
         assert actual[t] == cols, f"{t}: {actual[t] ^ cols}"
-    assert len(actual) == 60
+    assert len(actual) == 62
 
 
 def test_api_connects_as_non_owner_runtime_role(runtime_tx):

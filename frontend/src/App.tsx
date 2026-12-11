@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
-import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
-import { ApiError, get } from './api'
+import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom'
+import { ApiError, appType, get, isApp } from './api'
 import { currentUser, signIn, signOut, userManager } from './auth'
 import { MeContext, type Me, useApi, useBranding } from './ui'
 import Dashboard from './pages/Dashboard'
@@ -22,6 +22,8 @@ import { CheckIn, Enquiries, FrontDesk, Reports } from './pages/Operations'
 import { FoodAdmin, KitchenSheet } from './pages/Food'
 import { ChatbotAdmin, WhatsAppInbox, WhatsAppSimulator } from './pages/WhatsApp'
 import { DiscountsAdmin, MyBookings, PrivacyAdmin, SystemHealth } from './pages/Phase8'
+import Accounts from './pages/Accounts'
+import Expenses from './pages/Expenses'
 import { DocumentPrint, OfflineQueue, PaymentLinks, ReceiptView, Reconciliation, RefundApprovals } from './pages/StaffPayments'
 
 function Callback() {
@@ -53,7 +55,7 @@ function Login() {
           Sign in
         </button>
         <p style={{ marginTop: 18, fontSize: '.9rem' }}>
-          Guest? <a href="/book" data-testid="book-link">Book a room or the whole {(brand?.property_type ?? 'resort').toLowerCase()}</a> (no account needed).
+          Guest? <a href="/book" data-testid="book-link">Book the whole {(brand?.property_type ?? 'villa').toLowerCase()}</a> (no account needed).
         </p>
       </div>
     </div>
@@ -93,8 +95,20 @@ export default function App() {
   const isSim = window.location.pathname === '/wa-sim'
   const isMy = window.location.pathname === '/my' || window.location.pathname === '/my/'
 
+  const [menuOpen, setMenuOpen] = useState(false)
+  const app = isApp()
+
   useEffect(() => {
     if (isCallback || isPublic || isSim || isMy) return
+    if (isApp()) {
+      // 10 Dec 2026: the owner / front desk Android app: no sign-in, the app's key says who this is.
+      get<Me>('/api/me').then((m) => { setMe(m); setState('ready') }).catch((e) => {
+        setErr(e instanceof ApiError && e.status === 401 ? (e as Error).message
+          : `${(e as Error).message} Check the internet connection and open the app again.`)
+        setState('error')
+      })
+      return
+    }
     currentUser().then(async (u) => {
       if (!u) return setState('anon')
       try {
@@ -117,14 +131,16 @@ export default function App() {
   if (isCallback) return <Routes><Route path="/callback" element={<Callback />} /></Routes>
   if (state === 'loading') return <div className="center-screen"><div className="login-card">Loading…</div></div>
   if (state === 'anon') return <Login />
-  if (state === 'error' || !me) return <div className="banner bad">Cannot reach the API: {err}</div>
+  if (state === 'error' || !me) return <div className="banner bad" data-testid="api-error">{app ? '' : 'Cannot reach the API: '}{err}</div>
+  const home = me.menus.some((m) => m.path === '/') ? null : me.menus[0]?.path
 
   return (
     <MeContext.Provider value={me}>
       <div className="shell">
-        <nav className="sidebar" data-testid="sidebar">
+        {menuOpen && <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />}
+        <nav className={`sidebar${menuOpen ? ' open' : ''}`} data-testid="sidebar" onClick={(e) => { if ((e.target as HTMLElement).closest('a')) setMenuOpen(false) }}>
           <div className="brand">
-            <span data-testid="brand-name">{brand?.property_name ?? 'Lakshmi Resort'}</span><small>Booking Management · Version 1.2</small>
+            <span data-testid="brand-name">{brand?.property_name ?? 'Lakshmi Resort'}</span><small>Booking Management · Version 1.3</small>
           </div>
           {/* CR-2: the menus come from the server's menu registry and the administrator's per-user access. */}
           {me.menus.map((m, i) => (
@@ -138,17 +154,20 @@ export default function App() {
         </nav>
         <div className="main">
           <div className="topbar">
+            <button className="secondary menu-btn" data-testid="menu-btn" onClick={() => setMenuOpen(!menuOpen)}>☰ Menu</button>
             <div className="who" data-testid="who">
               {me.display_name}
-              <small>{me.roles.join(', ')}</small>
+              <small>{app ? (appType() === 'OWNER' ? 'Owner app' : 'Front desk app') : me.roles.join(', ')}</small>
             </div>
-            <button className="secondary" data-testid="sign-out" onClick={() => signOut()}>
-              Sign out
-            </button>
+            {!app && (
+              <button className="secondary" data-testid="sign-out" onClick={() => signOut()}>
+                Sign out
+              </button>
+            )}
           </div>
           <MenuGuard me={me}>
           <Routes>
-            <Route path="/" element={<Dashboard />} />
+            <Route path="/" element={home ? <Navigate to={home} replace /> : <Dashboard />} />
             <Route path="/house-rules" element={<HouseRules />} />
             <Route path="/occupancy" element={<Occupancy />} />
             <Route path="/availability" element={<Availability />} />
@@ -179,6 +198,8 @@ export default function App() {
             <Route path="/payment-links" element={<PaymentLinks />} />
             <Route path="/offline-payments" element={<OfflineQueue />} />
             <Route path="/reconciliation" element={<Reconciliation />} />
+            <Route path="/accounts" element={<Accounts />} />
+            <Route path="/expenses" element={<Expenses />} />
             <Route path="/documents/:id/print" element={<DocumentPrint />} />
             <Route path="/bookings/:reference/receipts/:paymentId" element={<ReceiptView />} />
           </Routes>

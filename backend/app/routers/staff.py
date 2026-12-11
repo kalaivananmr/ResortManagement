@@ -97,7 +97,7 @@ def staff_quote(body: StaffStayIn, db: Session = Depends(get_db), user: CurrentU
     _manual_allowed(body, user)
     resort = get_resort(db)
     q = build_quote(db, resort, body.to_request())
-    taken = inventory.conflicts(db, resort.id, [r["id"] for r in q["rooms"]], body.check_in, body.check_out)
+    taken = inventory.conflicts(db, resort.id, [r["id"] for r in q["rooms"]], q["check_in"], q["check_out"])
     q["available"], q["unavailable_room_ids"] = not taken, sorted({t["room_id"] for t in taken})
     q.pop("guest_list", None)
     return q
@@ -273,6 +273,14 @@ def send_upi_qr(reference: str, body: UpiQrIn, db: Session = Depends(get_db),
     """Send the QR code to the guest on WhatsApp (inside the 24-hour window)."""
     from app.services import upi_qr as uq
     return uq.send(db, get_resort(db), _booking(db, reference), body.amount, user.user_id)
+
+
+@router.post("/bookings/{reference}/share-whatsapp")
+def share_payment_whatsapp(reference: str, db: Session = Depends(get_db),
+                           user: CurrentUser = Depends(require_permission("payment_link.manage"))):
+    """9 Dec 2026: send the guest the payment link and the UPI QR code on WhatsApp in one message."""
+    from app.services import upi_qr as uq
+    return uq.share_payment(db, get_resort(db), _booking(db, reference), user.user_id)
 
 
 @router.get("/payment-links")

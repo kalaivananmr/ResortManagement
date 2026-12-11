@@ -1,6 +1,47 @@
 import { currentUser } from './auth'
 
-const BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8010'
+export const BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8010'
+
+// 10 Dec 2026: the owner and front desk Android apps show this portal and give it their app key instead of a
+// sign-in (the server decides what each app may do). Absent in a normal browser.
+type AppBridge = { key(): string; appType(): string; version(): string; print?(title: string): void
+  saveFile?(name: string, mime: string, base64: string): void }
+const bridge = (): AppBridge | undefined => (window as unknown as { LakshmiApp?: AppBridge }).LakshmiApp
+export const appKey = (): string => { try { return bridge()?.key() ?? '' } catch { return '' } }
+export const appType = (): string => { try { return bridge()?.appType() ?? '' } catch { return '' } }
+export const isApp = (): boolean => appKey() !== ''
+
+/** The headers that say who is asking: the app key in the apps, else the signed-in user's token. */
+export async function authHeaders(): Promise<Record<string, string>> {
+  const key = appKey()
+  if (key) return { 'X-App-Key': key }
+  const user = await currentUser()
+  return user ? { Authorization: `Bearer ${user.access_token}` } : {}
+}
+
+/** Print the page; in the apps, Android's print screen (which also saves a PDF to send on WhatsApp). */
+export function printPage(title: string) {
+  const b = bridge()
+  if (b?.print) b.print(title)
+  else window.print()
+}
+
+/** Save a downloaded file: a browser download, or Downloads on the phone in the apps. */
+export async function saveBlob(blob: Blob, name: string) {
+  const b = bridge()
+  if (b?.saveFile) {
+    const buf = new Uint8Array(await blob.arrayBuffer())
+    let bin = ''
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000))
+    b.saveFile(name, blob.type || 'application/octet-stream', btoa(bin))
+    return
+  }
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  URL.revokeObjectURL(a.href)
+}
 
 export class ApiError extends Error {
   status: number
@@ -33,14 +74,14 @@ function describe(detail: unknown): string {
 }
 
 export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
-  const user = await currentUser()
+  const auth = await authHeaders()
   let res: Response
   try {
     res = await fetch(`${BASE}${path}`, {
       ...init,
       headers: {
         'Content-Type': 'application/json',
-        ...(user ? { Authorization: `Bearer ${user.access_token}` } : {}),
+        ...auth,
         ...(init.headers ?? {}),
       },
     })

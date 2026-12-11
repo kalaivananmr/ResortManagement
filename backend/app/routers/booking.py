@@ -5,6 +5,7 @@ receive a short-lived guest session token (header X-Guest-Token). Availability a
 need no sign-in. Staff and the chatbot use the same availability and pricing engine (A16-18).
 """
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,6 +40,7 @@ class StayIn(BaseModel):
     food: list[FoodIn] = Field(default_factory=list, max_length=200)    # meal choices (A8.3)
     promo_code: str | None = Field(default=None, max_length=40)        # D-34
     mobile: str | None = Field(default=None, max_length=20)            # CR-4: checks a code issued for one number
+    package: Literal["CORPORATE"] | None = None                       # CR-8: corporate day outing (check_out ignored)
 
     def to_request(self) -> StayRequest:
         for a in self.child_ages:
@@ -46,7 +48,7 @@ class StayIn(BaseModel):
                 raise HTTPException(422, "Child ages must be between 0 and 17")
         return StayRequest(check_in=self.check_in, check_out=self.check_out, adults=self.adults,
                            child_ages=self.child_ages, room_ids=self.room_ids, whole_resort=self.whole_resort,
-                           food=self.food, promo_code=self.promo_code,
+                           food=self.food, promo_code=self.promo_code, package=self.package,
                            customer_mobile=otp.normalise_mobile(self.mobile) if self.mobile and self.mobile.strip() else None)
 
 
@@ -89,7 +91,7 @@ def quote(body: StayIn, db: Session = Depends(get_db)):
     """A9.2: itemised price; valid only until `valid_until`. Availability is informational."""
     resort = get_resort(db)
     q = build_quote(db, resort, body.to_request())
-    taken = inventory.conflicts(db, resort.id, [r["id"] for r in q["rooms"]], body.check_in, body.check_out)
+    taken = inventory.conflicts(db, resort.id, [r["id"] for r in q["rooms"]], q["check_in"], q["check_out"])
     q["available"] = not taken
     q["unavailable_room_ids"] = sorted({t["room_id"] for t in taken})
     q.pop("guest_list", None)

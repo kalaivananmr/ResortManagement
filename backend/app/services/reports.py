@@ -42,7 +42,7 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
     if code == "kitchen-sheet":
         from app.services.food import kitchen_sheet
         ks = kitchen_sheet(db, resort, start, end)
-        cols = ["Date", "Meal", "Option", "Persons", "Bookings (persons, rooms, dietary notes)"]
+        cols = ["Date", "Meal", "Option", "Persons", "Bookings (persons, booked for, dietary notes)"]
         rows = [[e["date"], e["meal"], e["option"], e["persons"],
                  "; ".join(f"{b['reference']} {b['guest']} ({b['persons']}, {b['rooms']}"
                            f"{', ' + b['instructions'] if b['instructions'] else ''})" for b in e["bookings"])]
@@ -51,11 +51,12 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
     if code in P2:
         return P2[code](db, resort, code, p)
     if code == "arrivals-departures":
-        cols = ["Movement", "Date", "Reference", "Guest", "Mobile", "Rooms", "Guests", "Status", "Payment state", "Amount due"]
+        cols = ["Movement", "Date", "Reference", "Guest", "Mobile", "Booked for", "Guests", "Status", "Payment state", "Amount due"]
         rows = db.execute(text("""
             SELECT m.kind, m.day, b.booking_reference, c.full_name, c.mobile_e164,
-                   (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
-                     JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id),
+                   (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)
+                     ELSE (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
+                     JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id) END),
                    b.guest_count, b.status::text, b.payment_state::text, b.amount_due
               FROM resort_app.bookings b JOIN resort_app.customers c ON c.id = b.customer_id
               CROSS JOIN LATERAL (VALUES ('Arrival', b.check_in), ('Departure', b.check_out)) m(kind, day)

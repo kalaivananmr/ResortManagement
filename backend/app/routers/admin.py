@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, get_resort, require_admin, require_permission
 from app.db import get_db
 from app.models import AuditLog, Permission, Role, RolePermission, User, UserRole
-from app.services import config_service, terms_service
+from app.services import config_service, keycloak_admin, terms_service
 from app.services.audit import write_audit
 from app.services.config_service import ConfigValues
 
@@ -232,12 +232,47 @@ def user_access(db: Session = Depends(get_db), _: CurrentUser = Depends(require_
     they have it by role, and the administrator's change if any."""
     from app import menus
     resort = get_resort(db)
-    users = db.scalars(select(User).where(User.resort_id == resort.id).order_by(User.id)).all()
+    # The Android apps' own users are managed under Mobile apps, not here.
+    users = db.scalars(select(User).where(User.resort_id == resort.id,
+                                          ~User.identity_provider_subject.startswith("app:")).order_by(User.id)).all()
     rows = [_user_access(db, resort, u) for u in users]
     return {"menus": [{**m.out(), "default_text": m.default_text, "grantable": m.grantable,
                        "removable": m.removable} for m in menus.MENUS],
             "users": [r for r in rows if r["is_employee"]],
-            "guests_hidden": sum(not r["is_employee"] for r in rows)}
+            "guests_hidden": sum(not r["is_employee"] for r in rows),
+            "can_create_staff": keycloak_admin.configured(), "staff_roles": list(keycloak_admin.STAFF_ROLES)}
+
+
+class StaffUserIn(BaseModel):
+    username: str = Field(pattern=r"^[A-Za-z0-9._-]{3,40}$")
+    first_name: str = Field(min_length=1, max_length=60)
+    last_name: str = Field(default="", max_length=60)
+    email: str | None = Field(default=None, max_length=254, pattern=r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    role: str
+
+
+@router.post("/staff-users", status_code=201)
+def create_staff_user(body: StaffUserIn, db: Session = Depends(get_db),
+                      user: CurrentUser = Depends(require_permission("users.manage"))):
+    """CR-11 (8 Dec 2026): the administrator adds a staff member here. The account is made in the sign-in service
+    with a temporary password (shown once) and appears in this list at once, before the first sign-in."""
+    resort = get_resort(db)
+    role = db.scalar(select(Role).where(Role.resort_id == resort.id, Role.role_code == body.role))
+    if role is None or body.role not in keycloak_admin.STAFF_ROLES:
+        raise HTTPException(422, f"Role must be one of {', '.join(keycloak_admin.STAFF_ROLES)}")
+    uid, pw = keycloak_admin.create_staff_user(body.username, body.first_name.strip(), body.last_name.strip(),
+                                               (body.email or "").strip() or None, body.role)
+    name = f"{body.first_name.strip()} {body.last_name.strip()}".strip()
+    u = User(resort_id=resort.id, identity_provider_subject=uid, display_name=name, is_active=True,
+             email=(body.email or "").strip().lower() or None, created_at=datetime.now().astimezone())
+    db.add(u)
+    db.flush()
+    db.add(UserRole(user_id=u.id, role_id=role.id))
+    db.flush()
+    write_audit(db, resort_id=resort.id, actor_user_id=user.user_id, entity_name="users", entity_id=u.id,
+                action="STAFF_USER_CREATED", before=None,
+                after={"username": body.username, "name": name, "role": body.role, "email": u.email})
+    return {"user": _user_access(db, resort, u), "username": body.username, "temporary_password": pw}
 
 
 class UserAccessIn(BaseModel):

@@ -78,18 +78,18 @@ def test_cr6_03_existing_booking_keeps_its_rooms_when_re_priced(client, R):
         assert q["whole_resort"] is False and [r["id"] for r in q["rooms"]] == [R["R2"]]
 
 
-def test_cr6_04_admin_switches_room_split_in_the_configuration(client, h):
-    data = client.get("/api/admin/configuration", headers=h["admin1"]).json()
-    cur = next(v for v in data["versions"] if v["id"] == data["current_id"])
-    body = {k: cur[k] for k in EDITABLE_FIELDS}
-    try:
-        for flag in (False, True):
-            r = client.put(f"/api/admin/configuration/{cur['id']}", json={**body, "rooms_bookable_separately": flag},
-                           headers=h["admin1"])
-            assert r.status_code == 200, r.text
-            assert client.get("/api/branding").json()["rooms_bookable_separately"] is flag
-    finally:
-        client.put(f"/api/admin/configuration/{cur['id']}", json=body, headers=h["admin1"])
+def test_cr6_04_room_split_cannot_be_switched_on_any_more(client, h):
+    """9 Dec 2026: the room-wise split was removed; the villa is booked only as a whole."""
+    with config(rooms_bookable_separately=False):   # as on every installation after migration 0018
+        data = client.get("/api/admin/configuration", headers=h["admin1"]).json()
+        cur = next(v for v in data["versions"] if v["id"] == data["current_id"])
+        body = {k: cur[k] for k in EDITABLE_FIELDS}
+        r = client.put(f"/api/admin/configuration/{cur['id']}", json={**body, "rooms_bookable_separately": True},
+                       headers=h["admin1"])
+        assert r.status_code == 422 and "whole villa only" in r.text
+        r = client.put(f"/api/admin/configuration/{cur['id']}", json=body, headers=h["admin1"])
+        assert r.status_code == 200, r.text
+        assert client.get("/api/branding").json()["rooms_bookable_separately"] is False
 
 
 # ================================================================ CR-7 advance: flat or percentage
