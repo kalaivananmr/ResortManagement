@@ -110,3 +110,69 @@ def test_financial_year_summary_and_csv(client, h, paid):
     lines = csv.text.splitlines()
     assert "financial year 2021-22" in lines[0] and "Net profit / loss" in lines[1]
     assert lines[2].startswith("2021-04,") and lines[14].startswith("Total,")
+
+
+# ---------------------------------------------------------------- 11 Dec 2026: heads set by the administrator,
+# other income. Uses April 2019 (financial year 2019-20), which no other test uses.
+
+def heads(client, h, kind):
+    return {c["label"]: c for c in client.get("/api/admin/configuration/account-categories",
+                                              headers=h["admin1"]).json()[kind.lower()]}
+
+
+def test_administrator_adds_and_removes_heads(client, h):
+    assert client.get("/api/admin/configuration/account-categories", headers=h["accounts1"]).status_code == 403
+    add = lambda **b: client.post("/api/admin/configuration/account-categories", json=b, headers=h["admin1"])
+    exp = heads(client, h, "EXPENSE")
+    assert {"Electricity (EB)", "Salary", "Asset purchase"} <= set(exp) and exp["Asset purchase"]["in_profit"] is False
+    assert "Other income" in heads(client, h, "INCOME")
+    r = add(kind="EXPENSE", label="Garden & pool")
+    assert r.status_code == 201 and r.json()["code"] == "GARDEN_POOL" and r.json()["is_active"]
+    assert add(kind="EXPENSE", label="garden & pool").status_code == 409          # no duplicates
+    hall = add(kind="INCOME", label="Hall rent").json()
+    assert add(kind="INCOME", label="Firewood sold", needs_note=True).status_code == 201
+
+    # used head: removed from the lists, kept for its entries; unused head: deleted
+    e = client.post("/api/finance/accounts/expenses", headers=h["accounts1"], json={
+        "expense_date": "2019-04-03", "category": "GARDEN_POOL", "amount": "2500", "payment_mode": "UPI"})
+    assert e.status_code == 201 and e.json()["category_label"] == "Garden & pool"
+    d1 = client.delete(f"/api/admin/configuration/account-categories/{r.json()['id']}", headers=h["admin1"])
+    assert d1.status_code == 200 and d1.json()["kept_for_entries"] == 1
+    assert heads(client, h, "EXPENSE")["Garden & pool"]["is_active"] is False
+    again = client.post("/api/finance/accounts/expenses", headers=h["accounts1"], json={
+        "expense_date": "2019-04-04", "category": "GARDEN_POOL", "amount": "100", "payment_mode": "UPI"})
+    assert again.status_code == 422                                               # no new entries under it
+    m = client.get("/api/finance/accounts/month?month=2019-04", headers=h["accounts1"]).json()
+    assert m["categories"]["GARDEN_POOL"] == "Garden & pool (removed)" and d(m["expenses"]["GARDEN_POOL"]) == 2500
+    assert "GARDEN_POOL" not in {c["code"] for c in m["expense_heads"]}
+    firewood = heads(client, h, "INCOME")["Firewood sold"]
+    d2 = client.delete(f"/api/admin/configuration/account-categories/{firewood['id']}", headers=h["admin1"])
+    assert d2.status_code == 200 and d2.json()["kept_for_entries"] == 0 and "Firewood sold" not in heads(client, h, "INCOME")
+    # adding a removed head again brings it back with its entries
+    back = add(kind="EXPENSE", label="Garden & Pool")
+    assert back.status_code == 201 and back.json()["id"] == r.json()["id"] and back.json()["used"] == 1
+    assert hall["code"] == "HALL_RENT"
+
+
+def test_other_income_counts_in_profit(client, h):
+    inc = lambda **b: client.post("/api/finance/accounts/incomes", headers=h["accounts1"], json={
+        "income_date": "2019-04-10", "category": "HALL_RENT", "amount": "6000", "payment_mode": "CASH", **b})
+    assert client.post("/api/finance/accounts/incomes", headers=h["reservations1"], json={}).status_code == 403
+    assert inc(category="NOPE").status_code == 422
+    assert inc(category="OTHER").status_code == 422                               # "Other income" needs a note
+    assert inc(income_date="2099-01-01").status_code == 422
+    r = inc(received_from="Wedding party (test)")
+    assert r.status_code == 201 and r.json()["category_label"] == "Hall rent"
+    m = client.get("/api/finance/accounts/month?month=2019-04", headers=h["accounts1"]).json()
+    assert d(m["other_income"]["HALL_RENT"]) == 6000 and d(m["income"]["other_income"]) == 6000
+    assert d(m["income"]["total_income"]) == d(m["income"]["turnover"]) + 6000
+    assert d(m["profit"]) == d(m["income"]["total_income"]) - d(m["total_expenses"])
+    assert m["incomes"][0]["received_from"] == "Wedding party (test)"
+    y = client.get("/api/finance/accounts/year?fy=2019", headers=h["accounts1"]).json()
+    assert d(y["total"]["other_income"]["HALL_RENT"]) == 6000 and d(y["total"]["income"]["total_income"]) >= 6000
+    lines = client.get("/api/finance/accounts/year?fy=2019&format=csv", headers=h["accounts1"]).text.splitlines()
+    assert "Hall rent" in lines[1] and "Total income" in lines[1] and "Asset purchase (not in profit)" in lines[1]
+    v = client.post(f"/api/finance/accounts/incomes/{r.json()['id']}/void", json={"reason": "test"}, headers=h["admin1"])
+    assert v.status_code == 200 and v.json()["voided_at"]
+    m = client.get("/api/finance/accounts/month?month=2019-04", headers=h["accounts1"]).json()
+    assert d(m["income"]["other_income"]) == 0

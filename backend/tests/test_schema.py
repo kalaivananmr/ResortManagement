@@ -48,6 +48,11 @@ PHASE2_TABLES = {
     # 10 Dec 2026 accounts (migration 0021)
     "expenses": {"id", "resort_id", "expense_date", "category", "amount", "paid_to", "payment_mode", "bill_reference",
                  "note", "created_by_user_id", "created_at", "voided_at", "voided_by_user_id", "void_reason"},
+    # 11 Dec 2026 account categories and other income (migration 0023)
+    "account_categories": {"id", "resort_id", "kind", "code", "label", "in_profit", "needs_note", "is_active",
+                           "sort_order", "created_by_user_id", "created_at"},
+    "incomes": {"id", "resort_id", "income_date", "category", "amount", "received_from", "payment_mode", "reference",
+                "note", "created_by_user_id", "created_at", "voided_at", "voided_by_user_id", "void_reason"},
     # 10 Dec 2026 mobile apps (migration 0022)
     "app_keys": {"id", "resort_id", "app_code", "user_id", "key_hash", "key_hint", "created_by_user_id", "created_at",
                  "revoked_at", "revoked_by_user_id", "last_used_at"},
@@ -115,7 +120,7 @@ def test_schema_matches_consolidated_spec(runtime_tx):
     assert set(actual) == set(expected), f"table mismatch: {set(actual) ^ set(expected)}"
     for t, cols in expected.items():
         assert actual[t] == cols, f"{t}: {actual[t] ^ cols}"
-    assert len(actual) == 62
+    assert len(actual) == 64
 
 
 def test_api_connects_as_non_owner_runtime_role(runtime_tx):

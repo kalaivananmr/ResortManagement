@@ -2,6 +2,14 @@
 
 **Start with `Lakshmi_Resort_Deployment_Guide_v1.2.docx` in this folder.** It is written for the person at the resort and covers everything step by step. This page is a short summary for a technician.
 
+## Release 1.4.0 (11 December 2026)
+Install it like any release: replace the program folder (settings stay outside it), then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. The update makes a backup first, then applies database change 0023 when the api starts (and 0017 to 0022 if the server is still on 1.2.0). Rebuild the two Android apps only if you want the new version number on them; the 1.3.0 apps keep working.
+
+* **Accounts, month view: pick the year and the month.** Two lists, Year (the last ten years) and Month, with Prev / Next and This month buttons, instead of the single month box.
+* **Account categories** (Resort configuration > Account categories; administrator). The heads of expense and of other income can be added and deleted. An expense head can be marked "not counted in profit" (like Asset purchase) and any head "needs a note". A head that already has entries is removed from the lists but kept for those entries and still shown in the reports where it has amounts; adding the same name again brings it back. At least one head of each kind stays. The Expenses menu (front desk app) offers the same expense heads.
+* **Other income.** Accounts has "Add other income" (hall rent, produce sold, interest and so on, under the income heads). It is added to the turnover from guests to give Total income, which the profit is worked out from. Voided like an expense, never deleted. The financial-year table and the CSV for the accountant have the other-income heads and Total income.
+* Database change 0023: table `account_categories` (with the existing heads) and table `incomes`; expense heads are no longer a fixed list.
+
 ## Release 1.3.0 (9 and 10 December 2026)
 Install it like any release: replace the program folder (settings stay outside it), then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. The update makes a backup first, then applies database changes 0017 to 0022 when the api starts.
 

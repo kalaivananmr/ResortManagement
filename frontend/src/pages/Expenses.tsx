@@ -13,11 +13,10 @@ type Entry = { id: number; expense_date: string; category: string; category_labe
   voided_at: string | null; void_reason: string | null; can_void: boolean }
 type Received = { id: number; reference: string; guest: string | null; method: string; amount: number; status: string
   transaction_ref: string | null; created_at: string }
-type Desk = { month: string; today: string; expenses: Entry[]; received: Received[]
+type Head = { code: string; label: string; needs_note: boolean }
+type Desk = { month: string; today: string; expenses: Entry[]; received: Received[]; heads: Head[]
   totals: { expenses: number; expenses_cash: number; received_cash: number; received_upi: number } }
 
-const HEADS: Record<string, string> = { EB: 'Electricity (EB)', MAINTENANCE: 'Maintenance', FOOD: 'Food',
-  GROCERY: 'Grocery', SALARY: 'Salary', OTHER: 'Other expenses' }
 const MODES = ['CASH', 'UPI', 'BANK', 'CARD']
 const nice = (m: string) => m[0] + m.slice(1).toLowerCase()
 const todayIST = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date())
@@ -36,7 +35,7 @@ export default function Expenses() {
   const add = async () => {
     setMsg(null)
     try {
-      const r = await send<Entry & { warning: string | null }>('POST', '/api/staff/expenses', f)
+      const r = await send<Entry & { warning: string | null }>('POST', '/api/staff/expenses', { ...f, category: head?.code })
       setMsg({ ok: !r.warning, text: r.warning ?? `Saved: ${r.category_label} ${inr(r.amount)} on ${fmtDate(r.expense_date)}.` })
       setF({ ...blank, expense_date: f.expense_date, payment_mode: f.payment_mode })
       if (r.expense_date.slice(0, 7) !== month) setMonth(r.expense_date.slice(0, 7))
@@ -52,7 +51,10 @@ export default function Expenses() {
       reload()
     } catch (err) { setMsg({ ok: false, text: (err as ApiError).message }) }
   }
-  const needsNote = f.category === 'OTHER'
+  // The heads are set under Resort configuration > Account categories (11 Dec 2026).
+  const heads = data?.heads ?? []
+  const head = heads.find((h) => h.code === f.category) ?? heads.find((h) => h.code === 'GROCERY') ?? heads[0]
+  const needsNote = !!head?.needs_note
 
   return (
     <Page title="Expenses" subtitle="What was paid out at the resort, and the cash and UPI you recorded from guests.">
@@ -63,8 +65,8 @@ export default function Expenses() {
           <label className="field"><span className="lbl">Date paid</span>
             <input type="date" data-testid="dx-date" max={today} value={f.expense_date} onChange={(e) => set({ expense_date: e.target.value })} /></label>
           <label className="field"><span className="lbl">Head</span>
-            <select data-testid="dx-head" value={f.category} onChange={(e) => set({ category: e.target.value })}>
-              {Object.entries(HEADS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            <select data-testid="dx-head" value={head?.code ?? ''} onChange={(e) => set({ category: e.target.value })}>
+              {heads.map((h) => <option key={h.code} value={h.code}>{h.label}</option>)}
             </select></label>
           <label className="field"><span className="lbl">Amount (₹)</span>
             <input type="number" inputMode="decimal" min={1} step="0.01" style={{ width: 130 }} data-testid="dx-amount" value={f.amount} onChange={(e) => set({ amount: e.target.value })} /></label>

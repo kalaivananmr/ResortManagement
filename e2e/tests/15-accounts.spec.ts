@@ -1,5 +1,11 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { login, shot } from './helpers'
+
+/** The month view has a Year and a Month picker (11 Dec 2026). */
+const pick = async (page: Page, year: string, month: string) => {
+  await page.getByTestId('acc-year-sel').selectOption(year)
+  await page.getByTestId('acc-mon-sel').selectOption(month)
+}
 
 // Accounts (change request of 10 Dec 2026): expenses under fixed heads, monthly profit or loss, and the
 // financial-year summary with a CSV for the accountant. Runs on the data already in the database
@@ -13,7 +19,7 @@ test('E2E-ACC-01 enter expenses, see the month profit or loss, the 40A(3) cash w
   await expect(page.getByTestId('acc-cards')).toBeVisible()
   await shot(page, 'ACC-01a-this-month', true)
 
-  await page.getByTestId('acc-month').fill('2021-04')
+  await pick(page, '2021', '4')
   await expect(page.getByTestId('acc-turnover')).toHaveText('₹0')
   const add = async (date: string, head: string, amount: string, mode: string, paidTo: string, note = '') => {
     await page.getByTestId('exp-date').fill(date)
@@ -46,7 +52,7 @@ test('E2E-ACC-01 enter expenses, see the month profit or loss, the 40A(3) cash w
 
   // Clean up: void both (a mistake is voided with a reason, never deleted).
   await page.getByTestId('acc-tab-month').click()
-  await page.getByTestId('acc-month').fill('2021-04')
+  await pick(page, '2021', '4')
   await expect(page.getByTestId('acc-expenses')).toHaveText('₹13,500')
   page.on('dialog', (d) => d.accept('e2e test entry'))
   const voids = page.locator('[data-testid^="exp-void-"]')
@@ -58,4 +64,54 @@ test('E2E-ACC-01 enter expenses, see the month profit or loss, the 40A(3) cash w
   await expect(voids).toHaveCount(0)
   await expect(page.getByTestId('acc-message')).toContainText('Expense voided')
   await shot(page, 'ACC-01d-voided', true)
+})
+
+test('E2E-ACC-02 the administrator adds and deletes heads; other income counts in the profit', async ({ page }) => {
+  await login(page, 'admin1')
+  await page.goto('/admin/configuration')
+  const panel = page.getByTestId('account-categories')
+  await expect(panel.getByTestId('cat-expense-EB')).toBeVisible()
+  await panel.getByTestId('cat-new-expense').fill('Diesel E2E')
+  await panel.getByTestId('cat-add-expense').click()
+  await expect(panel.getByTestId('cat-message')).toContainText('Diesel E2E added')
+  await expect(panel.getByTestId('cat-expense-DIESEL_E2E')).toBeVisible()
+  await panel.getByTestId('cat-new-income').fill('Hall rent E2E')
+  await panel.getByTestId('cat-add-income').click()
+  await expect(panel.getByTestId('cat-income-HALL_RENT_E2E')).toBeVisible()
+  await panel.scrollIntoViewIfNeeded()
+  await shot(page, 'ACC-02a-account-categories', true)
+
+  // The new heads are offered in Accounts; other income is added to the total income and the profit.
+  await page.getByRole('link', { name: 'Accounts' }).click()
+  await pick(page, '2021', '4')
+  await expect(page.getByTestId('acc-year-sel')).toHaveValue('2021')
+  await expect(page.getByTestId('acc-mon-sel')).toHaveValue('4')
+  await expect(page.locator('[data-testid="exp-head"] option[value="DIESEL_E2E"]')).toHaveCount(1)
+  await page.getByTestId('inc-date').fill('2021-04-10')
+  await page.getByTestId('inc-head').selectOption('HALL_RENT_E2E')
+  await page.getByTestId('inc-amount').fill('5000')
+  await page.getByTestId('inc-from').fill('Function hall (e2e)')
+  await page.getByTestId('inc-save').click()
+  await expect(page.getByTestId('acc-message')).toContainText('Saved: Hall rent E2E')
+  await expect(page.getByTestId('acc-inc-HALL_RENT_E2E')).toHaveText('₹5,000')
+  await expect(page.getByTestId('acc-total-income')).toHaveText('₹5,000')
+  await expect(page.getByTestId('acc-profit')).toHaveText('Profit ₹5,000')
+  await shot(page, 'ACC-02b-other-income', true)
+  await page.getByTestId('acc-prev').click()
+  await expect(page.getByTestId('acc-mon-sel')).toHaveValue('3')
+  await page.getByTestId('acc-next').click()
+  await expect(page.getByTestId('acc-mon-sel')).toHaveValue('4')
+  page.on('dialog', (d) => d.accept('e2e test entry'))
+  await page.locator('[data-testid^="inc-void-"]').first().click()
+  await expect(page.getByTestId('acc-total-income')).toHaveText('₹0')
+
+  // Delete: the unused expense head goes; the income head has an (voided) entry, so it is kept for it.
+  await page.goto('/admin/configuration')
+  await panel.getByTestId('cat-del-expense-DIESEL_E2E').click()
+  await expect(panel.getByTestId('cat-message')).toContainText('Diesel E2E deleted')
+  await expect(panel.getByTestId('cat-expense-DIESEL_E2E')).toHaveCount(0)
+  await panel.getByTestId('cat-del-income-HALL_RENT_E2E').click()
+  await expect(panel.getByTestId('cat-message')).toContainText('keep it')
+  await expect(panel.getByTestId('cat-income-HALL_RENT_E2E')).toHaveCount(0)
+  await expect(panel.getByTestId('cat-income')).toContainText('Removed, kept for old entries: Hall rent E2E')
 })

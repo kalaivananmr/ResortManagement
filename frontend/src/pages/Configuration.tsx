@@ -253,6 +253,7 @@ export default function Configuration() {
       <RoomsVilla />
       <BrandColour />
       <PropertyDetails />
+      <AccountCategories />
       <div className="panel">
         <h2>Effective-dated versions</h2>
         <table data-testid="config-versions">
@@ -282,6 +283,82 @@ export default function Configuration() {
         </div>
       </div>
     </Page>
+  )
+}
+
+type Cat = { id: number; kind: string; code: string; label: string; in_profit: boolean; needs_note: boolean
+  is_active: boolean; used: number }
+
+/** 11 Dec 2026: the heads of expense and of other income used in Accounts and Expenses. A head can be added or
+ *  deleted; one that already has entries is removed from the lists but kept for those entries (adding the same
+ *  name again brings it back). */
+function AccountCategories() {
+  const { data, reload } = useApi<{ expense: Cat[]; income: Cat[] }>('/api/admin/configuration/account-categories')
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  if (!data) return null
+  const call = async (f: () => Promise<{ message?: string; label?: string }>, ok: (r: { message?: string; label?: string }) => string) => {
+    setMsg(null)
+    try { const r = await f(); setMsg({ ok: true, text: ok(r) }); reload() }
+    catch (e) { setMsg({ ok: false, text: (e as ApiError).message }) }
+  }
+  const remove = (c: Cat) => {
+    if (!window.confirm(c.used ? `Remove ${c.label}? Its ${c.used} entries keep it; it will not be offered for new entries.` : `Delete ${c.label}?`)) return
+    call(() => send('DELETE', `/api/admin/configuration/account-categories/${c.id}`, undefined), (r) => r.message ?? 'Removed.')
+  }
+  const add = (body: { kind: string; label: string; in_profit: boolean; needs_note: boolean }) =>
+    call(() => send('POST', '/api/admin/configuration/account-categories', body), (r) => `${r.label} added.`)
+  return (
+    <div className="panel" data-testid="account-categories">
+      <h3>Account categories</h3>
+      <p className="subtitle">The heads for expenses and for other income, used in Accounts and Expenses. Money from guests' bookings is counted automatically and needs no head.</p>
+      {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="cat-message">{msg.text}</div>}
+      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', alignItems: 'start' }}>
+        <CatList kind="EXPENSE" title="Expense heads" rows={data.expense} onAdd={add} onRemove={remove} />
+        <CatList kind="INCOME" title="Other income heads" rows={data.income} onAdd={add} onRemove={remove} />
+      </div>
+    </div>
+  )
+}
+
+function CatList({ kind, title, rows, onAdd, onRemove }: { kind: string; title: string; rows: Cat[]
+  onAdd: (b: { kind: string; label: string; in_profit: boolean; needs_note: boolean }) => void; onRemove: (c: Cat) => void }) {
+  const [label, setLabel] = useState('')
+  const [notInProfit, setNotInProfit] = useState(false)
+  const [needsNote, setNeedsNote] = useState(false)
+  const k = kind.toLowerCase()
+  const active = rows.filter((c) => c.is_active)
+  return (
+    <div data-testid={`cat-${k}`}>
+      <h4>{title}</h4>
+      <table className="compact">
+        <thead><tr><th>Head</th><th>Entries</th><th /></tr></thead>
+        <tbody>
+          {active.map((c) => (
+            <tr key={c.id} data-testid={`cat-${k}-${c.code}`}>
+              <td>{c.label}{!c.in_profit && <small> (not in profit)</small>}{c.needs_note && <small> · note needed</small>}</td>
+              <td>{c.used}</td>
+              <td><button className="secondary" data-testid={`cat-del-${k}-${c.code}`} disabled={active.length <= 1} onClick={() => onRemove(c)}>Delete</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rows.some((c) => !c.is_active) && (
+        <small className="subtitle">Removed, kept for old entries: {rows.filter((c) => !c.is_active).map((c) => c.label).join(', ')}. Add the same name to bring one back.</small>
+      )}
+      <div className="row" style={{ marginTop: 8, alignItems: 'flex-end' }}>
+        <label className="field" style={{ flex: 1 }}><span className="lbl">New head</span>
+          <input data-testid={`cat-new-${k}`} maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)}
+            placeholder={kind === 'EXPENSE' ? 'e.g. Diesel, Internet' : 'e.g. Hall rent, Coconut sale'} /></label>
+        <button data-testid={`cat-add-${k}`} disabled={!label.trim()} onClick={() => {
+          onAdd({ kind, label: label.trim(), in_profit: !notInProfit, needs_note: needsNote })
+          setLabel(''); setNotInProfit(false); setNeedsNote(false)
+        }}>Add</button>
+      </div>
+      <div className="row" style={{ marginTop: 6, gap: 16 }}>
+        {kind === 'EXPENSE' && <label className="row"><input type="checkbox" data-testid={`cat-capital-${k}`} checked={notInProfit} onChange={(e) => setNotInProfit(e.target.checked)} /> Not counted in profit (asset purchase)</label>}
+        <label className="row"><input type="checkbox" data-testid={`cat-note-${k}`} checked={needsNote} onChange={(e) => setNeedsNote(e.target.checked)} /> Needs a note</label>
+      </div>
+    </div>
   )
 }
 

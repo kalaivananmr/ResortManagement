@@ -101,7 +101,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Lakshmi Resort Booking Management API",
-    version="1.3.0",
+    version="1.4.0",
     description="Resort Booking Management System (spec v2.0, Phases 1-8, version 1.1 and the change requests of 4 Dec 2026).",
     lifespan=lifespan,
     # Production: no public API explorer (the endpoints are for the portal, not for browsing).
@@ -153,6 +153,7 @@ def health():
 app.include_router(common.router)
 app.include_router(booking.router)
 app.include_router(staff.router)
+app.include_router(finance.admin)     # before admin.router: /configuration/{config_id} would catch it
 app.include_router(admin.router)
 app.include_router(admin_pricing.router)
 app.include_router(payments_api.router)

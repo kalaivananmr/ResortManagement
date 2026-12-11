@@ -151,6 +151,15 @@ obligations. You can ask to see, correct or delete your data by contacting the r
 """
 
 
+ACCOUNT_CATEGORIES = [   # (kind, code, label, counts in profit, needs a note, order); same as migration 0023
+    ("EXPENSE", "EB", "Electricity (EB)", True, False, 10), ("EXPENSE", "MAINTENANCE", "Maintenance", True, False, 20),
+    ("EXPENSE", "FOOD", "Food", True, False, 30), ("EXPENSE", "GROCERY", "Grocery", True, False, 40),
+    ("EXPENSE", "SALARY", "Salary", True, False, 50), ("EXPENSE", "BANK_CHARGES", "Bank & gateway charges", True, False, 60),
+    ("EXPENSE", "OTHER", "Other expenses", True, True, 90), ("EXPENSE", "ASSET", "Asset purchase", False, True, 95),
+    ("INCOME", "OTHER", "Other income", True, True, 90),
+]
+
+
 def _main(reset: bool) -> None:
     eng = create_engine(settings.migration_database_url)
     with eng.begin() as c:
@@ -172,6 +181,11 @@ def _main(reset: bool) -> None:
                     "SELECT r.id, p.id FROM roles r, permissions p "
                     "WHERE r.resort_id = :r AND r.role_code = :c AND p.permission_code = :p "
                     "ON CONFLICT DO NOTHING"), {"r": rid, "c": code, "p": p})
+        # 11 Dec 2026: heads of expense and of other income (the administrator adds and removes them later).
+        for kind, code, label, in_profit, needs_note, order in ACCOUNT_CATEGORIES:
+            c.execute(text("INSERT INTO account_categories (resort_id, kind, code, label, in_profit, needs_note, "
+                           "sort_order) VALUES (:r, :k, :c, :l, :p, :n, :o) ON CONFLICT DO NOTHING"),
+                      {"r": rid, "k": kind, "c": code, "l": label, "p": in_profit, "n": needs_note, "o": order})
         if not c.execute(text("SELECT 1 FROM resort_configuration WHERE resort_id = :r"), {"r": rid}).first():
             cols = ", ".join(CONFIG_V1)
             vals = ", ".join(f":{k}" for k in CONFIG_V1)

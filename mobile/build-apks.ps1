@@ -26,7 +26,7 @@ param(
     [string]$FrontDeskKey = "",
     [switch]$IssueKeys,               # make new keys on the server running in Docker on this computer
     [ValidateSet("Both", "Owner", "FrontDesk")][string]$Only = "Both",
-    [string]$Version = "1.3.0",
+    [string]$Version = "1.4.0",
     [int]$VersionCode = 1,
     [string]$OutDir = (Join-Path $PSScriptRoot "..\..\Lakshmi_Resort_Release\apk"),
     [string]$SigningDir = (Join-Path $PSScriptRoot "..\..\Lakshmi_Resort_Release\android-signing")

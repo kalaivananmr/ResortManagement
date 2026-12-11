@@ -31,7 +31,7 @@ def ping(db: Session = Depends(get_db)):
     from sqlalchemy import text
     from app.config import settings
     db.execute(text("SELECT 1"))
-    return {"status": "ok", "version": "1.3.0",
+    return {"status": "ok", "version": "1.4.0",
             "mode": "pilot" if settings.payment_gateway == "simulator" else "live"}
 
 

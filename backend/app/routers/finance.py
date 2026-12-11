@@ -7,12 +7,15 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.auth import CurrentUser, get_resort, require_employee, require_permission
+from app.auth import CurrentUser, get_resort, require_admin, require_employee, require_permission
 from app.db import get_db
 from app.services import accounts, reconciliation
 from app.services.config_service import resort_today
 
 router = APIRouter(prefix="/api/finance", tags=["finance"], dependencies=[Depends(require_employee)])
+# 11 Dec 2026: heads of expense and income, under Resort configuration (Administrator, or whoever has that menu).
+admin = APIRouter(prefix="/api/admin/configuration/account-categories", tags=["admin: account categories"],
+                  dependencies=[Depends(require_admin)])
 Recon = Depends(require_permission("finance.reconcile"))
 
 
@@ -56,7 +59,7 @@ def accounts_month(month: str = Query(pattern=r"^\d{4}-\d{2}$"), db: Session = D
 
 
 @router.get("/accounts/year")
-def accounts_year(fy: int | None = Query(default=None, ge=2020, le=2100), format: str = "json",
+def accounts_year(fy: int | None = Query(default=None, ge=2000, le=2100), format: str = "json",
                   db: Session = Depends(get_db), _: CurrentUser = Acc):
     """Financial year summary, 1 April to 31 March (fy=2026 is FY 2026-27). format=csv for the accountant."""
     resort = get_resort(db)
@@ -76,3 +79,35 @@ def add_expense(body: accounts.ExpenseIn, db: Session = Depends(get_db), user: C
 def void_expense(eid: int, body: accounts.VoidIn, db: Session = Depends(get_db), user: CurrentUser = Acc):
     """A mistake is voided with a reason (and entered again); expenses are never edited or deleted."""
     return accounts.void_expense(db, get_resort(db), eid, body.reason, user.user_id)
+
+
+@router.post("/accounts/incomes", status_code=201)
+def add_income(body: accounts.IncomeIn, db: Session = Depends(get_db), user: CurrentUser = Acc):
+    """Other income (not from guests' bookings): entered under the income heads; counts in the profit."""
+    return accounts.add_income(db, get_resort(db), body, user.user_id)
+
+
+@router.post("/accounts/incomes/{iid}/void")
+def void_income(iid: int, body: accounts.VoidIn, db: Session = Depends(get_db), user: CurrentUser = Acc):
+    return accounts.void_income(db, get_resort(db), iid, body.reason, user.user_id)
+
+
+Cfg = Depends(require_permission("config.manage"))
+
+
+@admin.get("")
+def list_heads(db: Session = Depends(get_db), _: CurrentUser = Cfg):
+    """Both lists with the removed heads (kept for their entries) and how many entries use each."""
+    resort = get_resort(db)
+    return {k.lower(): accounts.categories(db, resort, k, active_only=False) for k in accounts.KINDS}
+
+
+@admin.post("", status_code=201)
+def add_head(body: accounts.CategoryIn, db: Session = Depends(get_db), user: CurrentUser = Cfg):
+    return accounts.add_category(db, get_resort(db), body, user.user_id)
+
+
+@admin.delete("/{cid}")
+def delete_head(cid: int, db: Session = Depends(get_db), user: CurrentUser = Cfg):
+    """An unused head is deleted; one with entries is removed from the lists and kept for those entries."""
+    return accounts.delete_category(db, get_resort(db), cid, user.user_id)
