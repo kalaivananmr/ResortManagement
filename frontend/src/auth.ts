@@ -1,6 +1,8 @@
 import { UserManager, WebStorageStateStore, type User } from 'oidc-client-ts'
 
-const authority = import.meta.env.VITE_OIDC_AUTHORITY ?? 'http://localhost:8180/realms/lakshmi-resort'
+// Production builds leave VITE_OIDC_AUTHORITY empty: Keycloak is then served by the same address under /auth,
+// so one build works at whatever address the resort uses.
+const authority = import.meta.env.VITE_OIDC_AUTHORITY || `${window.location.origin}/auth/realms/lakshmi-resort`
 
 // OIDC authorization-code flow with PKCE against Keycloak (spec B3.3).
 // Staff MFA (TOTP) is enforced on the identity provider's login page.

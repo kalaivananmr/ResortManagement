@@ -6,7 +6,7 @@ import { ErrorPanel, Page, fmtDateTime, useApi } from '../ui'
 type Version = { id: number; document_type: string; version_label: string; effective_from: string; created_at: string; content: string }
 type Resp = { current: Record<string, number | null>; versions: Version[] }
 type Preview = { rendered: string; placeholders: string[]; missing: string[]; unknown: string[]; publishable: boolean }
-const TYPES = ['HOUSE_RULES', 'TERMS', 'PRIVACY_NOTICE']
+const TYPES = ['HOUSE_RULES', 'TERMS', 'PRIVACY_NOTICE', 'CORPORATE_TERMS']   // CORPORATE_TERMS: corporate package (8 Dec 2026)
 
 export default function Terms() {
   const [docType, setDocType] = useState('HOUSE_RULES')

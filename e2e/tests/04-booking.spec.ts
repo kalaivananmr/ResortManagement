@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
-import { login, shot } from './helpers'
+import { agesOf, login, setAges, shot } from './helpers'
 
 // Phase 2: booking engine (A5.1-A5.5, A5.7, A5.10, A5.11, A9, A9.2, A9.3, A10, A16) with the
 // decisions of 28 Nov 2026: rooms let separately or together, tax added on top, nearest Rs 10, OTP only.
@@ -31,7 +31,7 @@ async function stayForm(page: Page, ci: string, co: string, rooms: string[], adu
   await page.getByTestId('check-in').fill(ci)
   await page.getByTestId('check-out').fill(co)
   await page.getByTestId('adults').fill(String(adults))
-  await page.getByTestId('child-ages').fill(kids)
+  await setAges(page, 'child-age', agesOf(kids))
   for (const r of rooms) await page.getByTestId(r === 'WHOLE' ? 'pick-whole' : `pick-room-${r}`).click()
 }
 
@@ -215,7 +215,7 @@ test.describe.serial('Phase 2: booking engine', () => {
     await page.context().clearCookies()
     await page.evaluate(() => localStorage.clear())
     await login(page, 'admin1')
-    await page.getByRole('link', { name: 'Rooms & pricing' }).click()
+    await page.getByRole('link', { name: 'Villa & pricing' }).click()
     await expect(page.getByTestId('rooms-table')).toContainText('R1')
     await page.getByTestId('pl-start').fill(D1)
     await expect(page.getByTestId('price-grid')).toContainText('₹4,000')
@@ -243,7 +243,7 @@ test.describe.serial('Phase 2: booking engine', () => {
     await expect(page.getByTestId('detail-total')).toHaveText('₹4,570')
     await shot(page, 'E2E-27-c-existing-booking-unchanged')
     // Restore the test rate (as a new row again).
-    await page.getByRole('link', { name: 'Rooms & pricing' }).click()
+    await page.getByRole('link', { name: 'Villa & pricing' }).click()
     const r3 = page.getByTestId('rules-table').locator('tr', { hasText: 'Room 2 weekday' })
     await r3.locator('input').fill('4000')
     await r3.getByRole('button', { name: 'Save' }).click()

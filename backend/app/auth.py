@@ -33,6 +33,7 @@ class CurrentUser:
     roles: set[str] = field(default_factory=set)
     permissions: set[str] = field(default_factory=set)
     menus: set[str] = field(default_factory=set)     # CR-2: menus this user can open
+    app: str | None = None                            # 10 Dec 2026: OWNER / FRONT_DESK Android app (no sign-in)
 
     @property
     def is_employee(self) -> bool:
@@ -128,13 +129,26 @@ def _sync_user(db: Session, resort: Resort, claims: dict) -> CurrentUser:
 
 
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> CurrentUser:
-    auth = request.headers.get("Authorization", "")
-    if not auth.lower().startswith("bearer "):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing bearer token")
-    claims = decode_token(auth[7:].strip())
-    user = _sync_user(db, get_resort(db), claims)
-    request.state.user = user
     from app import menus
+    app_key = request.headers.get("X-App-Key", "").strip()
+    if app_key:
+        # 10 Dec 2026: the owner and front desk Android apps carry a key instead of a signed-in user.
+        from app.services import app_keys
+        user = app_keys.authenticate(db, get_resort(db), app_key)
+        request.state.user = user
+        if user.app == "FRONT_DESK" and not app_keys.front_desk_path_allowed(request.url.path):
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                "The front desk app has no access to this. Use the owner app or the web portal.")
+        if user.app == "OWNER" and request.url.path.startswith("/api/admin"):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Administration is not available in the owner app. "
+                                                           "Use the web portal with an administrator sign-in.")
+    else:
+        auth = request.headers.get("Authorization", "")
+        if not auth.lower().startswith("bearer "):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing bearer token")
+        claims = decode_token(auth[7:].strip())
+        user = _sync_user(db, get_resort(db), claims)
+        request.state.user = user
     if menus.path_allowed(request.url.path, user.menus) is False:
         owners = " or ".join(m.label for m in menus.menus_for_path(request.url.path))
         if request.url.path.startswith("/api/admin") and "ADMIN" not in user.roles:

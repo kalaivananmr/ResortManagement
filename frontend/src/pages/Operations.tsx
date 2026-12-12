@@ -2,9 +2,8 @@
 // booking operations (early/late, check-out, no-show, guests, contact, ID copies), enquiries and reports.
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ApiError, api, send } from '../api'
-import { currentUser } from '../auth'
-import { StayForm, defaultStay, fmtDate, useRooms, type Stay } from '../booking'
+import { ApiError, api, authHeaders, isApp, saveBlob, send } from '../api'
+import { AgeList, StayForm, defaultStay, fmtDate, useRooms, type Stay } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8010'
@@ -34,7 +33,7 @@ export function FrontDesk() {
   const { data, error, reload } = useApi<Desk>('/api/staff/front-desk')
   const { show, run } = useMsg()
   const table = (rows: Row[], id: string, action?: (r: Row) => React.ReactNode) => (
-    <table data-testid={id}><thead><tr><th>Booking</th><th>Guest</th><th>Rooms</th><th>Stay</th><th>Guests</th><th>Payment</th><th className="num">Due</th><th>Deposit</th><th /></tr></thead>
+    <table data-testid={id}><thead><tr><th>Booking</th><th>Guest</th><th>Booked for</th><th>Stay</th><th>Guests</th><th>Payment</th><th className="num">Due</th><th>Deposit</th><th /></tr></thead>
       <tbody>{rows.map((r) => <tr key={r.reference}><td><Link to={`/bookings/${r.reference}`}>{r.reference}</Link><br /><small>{r.status.replace('_', ' ')}</small></td>
         <td>{r.guest}<br /><small>{r.mobile}</small></td><td>{r.rooms}</td><td>{fmtDate(r.check_in)} → {fmtDate(r.check_out)}</td><td>{r.guest_count}</td>
         <td>{r.payment_state.replace(/_/g, ' ')}</td><td className="num">{inr(r.amount_due)}</td><td>{r.deposit ?? '—'}</td><td>{action?.(r)}</td></tr>)}</tbody></table>
@@ -51,7 +50,7 @@ export function FrontDesk() {
         <table data-testid="fd-late"><thead><tr><th>Booking</th><th>Guest</th><th>Check-in</th><th>Payment</th><th /></tr></thead>
           <tbody>{data.late_arrivals.map((r) => <tr key={r.reference}><td><Link to={`/bookings/${r.reference}`}>{r.reference}</Link></td><td>{r.guest}<br /><small>{r.mobile}</small></td>
             <td>{fmtDate(r.check_in)}</td><td>{r.payment_state.replace(/_/g, ' ')}</td>
-            <td><button className="secondary" data-testid={`noshow-${r.reference}`} onClick={() => { const reason = window.prompt('Reason for the no-show', 'Guest did not arrive; phone not answered'); if (reason) run(() => send('POST', `/api/staff/bookings/${r.reference}/no-show`, { reason }), `${r.reference} marked as a no-show; rooms released; no refund.`).then(reload) }}>Mark no-show</button></td></tr>)}</tbody></table>
+            <td><button className="secondary" data-testid={`noshow-${r.reference}`} onClick={() => { const reason = window.prompt('Reason for the no-show', 'Guest did not arrive; phone not answered'); if (reason) run(() => send('POST', `/api/staff/bookings/${r.reference}/no-show`, { reason }), `${r.reference} marked as a no-show; the villa released; no refund.`).then(reload) }}>Mark no-show</button></td></tr>)}</tbody></table>
       </div>
       <div className="panel"><h2>In house ({data.in_house.length})</h2>{table(data.in_house, 'fd-inhouse', (r) => <Link className="btn-link" to={`/bookings/${r.reference}`}>Check out…</Link>)}</div>
       <div className="panel"><h2>Departures today ({data.departures.length})</h2>{table(data.departures, 'fd-departures')}</div>
@@ -69,7 +68,7 @@ export function CheckIn() {
   const nav = useNavigate()
   const { data, error } = useApi<Detail>(`/api/staff/bookings/${reference}`, [reference])
   const [rows, setRows] = useState<Record<number, { name: string; id_type: string; id_number: string; file?: File }>>({})
-  const [dep, setDep] = useState({ method: 'CASH', reference: '' })
+  const [dep, setDep] = useState({ method: '', reference: '' })
   const [exception, setException] = useState('')
   const [needsException, setNeedsException] = useState(false)
   const { show, setMsg } = useMsg()
@@ -86,14 +85,13 @@ export function CheckIn() {
         if (f) {
           const fd = new FormData()
           fd.append('file', f)
-          const u = await currentUser()
-          const r = await fetch(`${API}/api/staff/bookings/${reference}/guests/${g.id}/id-copy`, { method: 'POST', body: fd, headers: { Authorization: `Bearer ${u!.access_token}` } })
+          const r = await fetch(`${API}/api/staff/bookings/${reference}/guests/${g.id}/id-copy`, { method: 'POST', body: fd, headers: await authHeaders() })
           if (!r.ok) throw new ApiError(r.status, (await r.json()).detail)
         }
       }
       await send('POST', `/api/staff/bookings/${reference}/check-in`, {
         guests: data.guest_rows.map((g) => ({ guest_id: g.id, name: rows[g.id]?.name || null, id_type: rows[g.id]?.id_type || null, id_number: rows[g.id]?.id_number || null })),
-        deposit: { method: dep.method, reference: dep.reference || null }, balance_exception_reason: exception || null })
+        deposit: dep.method ? { method: dep.method, reference: dep.reference || null } : null, balance_exception_reason: exception || null })
       nav(`/bookings/${reference}?checkedin=1`)
     } catch (e) {
       const ae = e as ApiError
@@ -112,9 +110,10 @@ export function CheckIn() {
             <td><input data-testid={`ci-idnum-${i}`} value={rows[g.id]?.id_number ?? ''} onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], id_number: e.target.value } })} /></td>
             <td><input type="file" data-testid={`ci-file-${i}`} accept="image/png,image/jpeg,application/pdf" onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], file: e.target.files?.[0] } })} /></td></tr>)}</tbody></table>
         <h3>Security deposit</h3>
-        <div className="row"><select data-testid="ci-dep-method" value={dep.method} onChange={(e) => setDep({ ...dep, method: e.target.value })}><option>CASH</option><option>UPI</option></select>
-          <input placeholder="UPI reference" data-testid="ci-dep-ref" value={dep.reference} onChange={(e) => setDep({ ...dep, reference: e.target.value })} />
-          <small>Collected only if the resort has set a deposit amount (D-23).</small></div>
+        <div className="row"><select data-testid="ci-dep-method" value={dep.method} onChange={(e) => setDep({ ...dep, method: e.target.value })}>
+            <option value="">No deposit</option><option value="CASH">Cash</option><option value="UPI">UPI</option></select>
+          {dep.method === 'UPI' && <input placeholder="UPI reference" data-testid="ci-dep-ref" value={dep.reference} onChange={(e) => setDep({ ...dep, reference: e.target.value })} />}
+          <small>Optional. Taken only if the resort has set a deposit amount (D-23); returned at check-out.</small></div>
         {needsException && <div className="row" style={{ marginTop: 10 }}><strong>Manager exception:</strong>
           <input style={{ flex: 1 }} data-testid="ci-exception" placeholder="Reason to allow check-in with the balance unpaid (Administrator only)" value={exception} onChange={(e) => setException(e.target.value)} /></div>}
         <button style={{ marginTop: 14 }} data-testid="ci-submit" onClick={submit}>Check in</button>
@@ -132,14 +131,16 @@ export function OperationsPanel({ d, reload }: { d: OpsDetail; reload: () => voi
   const me = useMe()
   const { show, run } = useMsg()
   const [ded, setDed] = useState({ amount: '', reason: '' })
-  const [g, setG] = useState({ adults: String(d.guests.adults), ages: '' })
+  const [g, setG] = useState<{ adults: string; ages: number[] }>({ adults: String(d.guests.adults), ages: [] })
   const [contact, setContact] = useState({ name: d.customer.name, email: '' })
+  const [copyUrl, setCopyUrl] = useState('')
   if (!can(me, 'booking.check_in_out')) return null
   const openCopy = async (id: number) => {
-    const u = await currentUser()
-    const r = await fetch(`${API}/api/staff/id-copies/${id}`, { headers: { Authorization: `Bearer ${u!.access_token}` } })
+    const r = await fetch(`${API}/api/staff/id-copies/${id}`, { headers: await authHeaders() })
     if (!r.ok) return run(async () => { throw new ApiError(r.status, (await r.json()).detail) }, '')
-    window.open(URL.createObjectURL(await r.blob()), '_blank')
+    const url = URL.createObjectURL(await r.blob())
+    if (isApp()) setCopyUrl(url)            // the phone apps cannot open a new window: shown here instead
+    else window.open(url, '_blank')
   }
   return (
     <div className="panel" data-testid="ops-panel">
@@ -157,6 +158,7 @@ export function OperationsPanel({ d, reload }: { d: OpsDetail; reload: () => voi
           <tbody>{d.guest_rows.filter((x) => x.type === 'ADULT').map((x) => { const c = d.id_copies.find((k) => k.booking_guest_id === x.id)
             return <tr key={x.id}><td>{x.name}</td><td>{x.id_type} {x.id_number}</td><td>{c ? (c.purged_at ? 'deleted (retention ended)' : <><button className="secondary" onClick={() => openCopy(c.id)}>View</button> <small>deleted after {fmtDate(c.delete_after.slice(0, 10))}</small></>) : '—'}</td></tr> })}</tbody></table>
       )}
+      {copyUrl && <div data-testid="id-copy-view" style={{ marginTop: 8 }}><button className="secondary" onClick={() => setCopyUrl('')}>Close photo ID</button><br /><img src={copyUrl} alt="Photo ID copy" style={{ maxWidth: '100%' }} /></div>}
       {d.status === 'CHECKED_IN' && (
         <div className="row" style={{ marginTop: 12 }}>
           <strong>Check out:</strong>
@@ -170,8 +172,8 @@ export function OperationsPanel({ d, reload }: { d: OpsDetail; reload: () => voi
       {d.status === 'CONFIRMED' && can(me, 'booking.amend') && (
         <details style={{ marginTop: 12 }}><summary>Change guests or contact details</summary>
           <div className="row" style={{ marginTop: 8 }}>Adults <input style={{ width: 70 }} data-testid="cg-adults" value={g.adults} onChange={(e) => setG({ ...g, adults: e.target.value })} />
-            Children's ages <input style={{ width: 120 }} value={g.ages} onChange={(e) => setG({ ...g, ages: e.target.value })} />
-            <button className="secondary" data-testid="cg-save" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/guests`, { adults: Number(g.adults), child_ages: g.ages.split(/[\s,]+/).filter(Boolean).map(Number) }),
+            Children's ages <AgeList value={g.ages} onChange={(ages) => setG({ ...g, ages })} testPrefix="cg-age" noun="Child" addLabel="+ Add child" />
+            <button className="secondary" data-testid="cg-save" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/guests`, { adults: Number(g.adults), child_ages: g.ages }),
               (r) => `Guests changed; price difference ${inr((r as { difference: number }).difference)}.`).then(reload)}>Save guests</button></div>
           <div className="row" style={{ marginTop: 8 }}>Name <input value={contact.name} onChange={(e) => setContact({ ...contact, name: e.target.value })} /> Email <input value={contact.email} onChange={(e) => setContact({ ...contact, email: e.target.value })} />
             <button className="secondary" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/contact`, { full_name: contact.name, email: contact.email || null }), 'Contact details updated (no change to the price).').then(reload)}>Save contact</button></div>
@@ -238,12 +240,8 @@ export function Reports() {
   const [rep, setRep] = useState<Report | null>(null)
   const { show, run } = useMsg()
   const download = async () => {
-    const u = await currentUser()
-    const r = await fetch(`${API}/api/reports/${code}?start=${range.start}&end=${range.end}&format=csv`, { headers: { Authorization: `Bearer ${u!.access_token}` } })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(await r.blob())
-    a.download = `${code}_${range.start}_${range.end}.csv`
-    a.click()
+    const r = await fetch(`${API}/api/reports/${code}?start=${range.start}&end=${range.end}&format=csv`, { headers: await authHeaders() })
+    await saveBlob(await r.blob(), `${code}_${range.start}_${range.end}.csv`)
   }
   return (
     <Page title="Reports" subtitle="Export any report as CSV for a spreadsheet. Money reports are for Accounts and the Administrator.">

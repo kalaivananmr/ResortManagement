@@ -448,7 +448,7 @@ class TaxRuleIn(BaseModel):
     tax_name: str = Field(min_length=1, max_length=80)
     tax_rate: Decimal = Field(ge=0, le=100, max_digits=7, decimal_places=4)
     calculation_mode: Literal["EXCLUSIVE", "INCLUSIVE"] = "EXCLUSIVE"
-    applies_to: Literal["ACCOMMODATION", "FOOD", "GUEST_CHARGE", "SERVICE", "ALL"]
+    applies_to: Literal["ACCOMMODATION", "FOOD", "GUEST_CHARGE", "SERVICE", "CORPORATE", "ALL"]   # CORPORATE: CR-8
     valid_from: date
     valid_to: date | None = None
     taxable_value_min: Decimal | None = Field(default=None, ge=0)

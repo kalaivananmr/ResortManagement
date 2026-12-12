@@ -77,7 +77,9 @@ class RazorpayGateway:
                 "expire_by": int(expires_at.timestamp()), "reference_id": reference_id[:40],
                 "description": description[:2048], "customer": customer,
                 "notify": {"sms": False, "email": False}, "reminder_enable": False,   # we send WhatsApp/email
-                "notes": notes, "callback_url": callback_url, "callback_method": "get"}
+                "notes": notes}
+        if callback_url:   # without one, Razorpay shows its own "payment successful" page
+            body |= {"callback_url": callback_url, "callback_method": "get"}
         r = self._call("POST", "/payment_links", json=body)
         return {"id": r["id"], "short_url": r["short_url"]}
 
@@ -113,6 +115,19 @@ class RazorpayGateway:
 
     def fetch_payment(self, payment_id: str) -> dict:
         return normalise_payment(self._call("GET", f"/payments/{payment_id}"))
+
+    # ---- polling (outgoing calls only; used when webhooks cannot reach the server) ----
+    def link_payments(self, link_id: str) -> list[dict]:
+        """Raw payment entities made through a payment link, oldest first."""
+        link = self._call("GET", f"/payment_links/{link_id}")
+        ids = [p["payment_id"] for p in (link.get("payments") or []) if p.get("payment_id")]
+        raws = [self._call("GET", f"/payments/{pid}") for pid in ids]
+        return sorted(raws, key=lambda p: p.get("created_at", 0))
+
+    def order_payments(self, order_id: str) -> list[dict]:
+        """Raw payment entities made against an order, oldest first."""
+        items = self._call("GET", f"/orders/{order_id}/payments").get("items", [])
+        return sorted(items, key=lambda p: p.get("created_at", 0))
 
 
 def normalise_payment(p: dict) -> dict:
@@ -193,6 +208,16 @@ class RazorpaySimulator:
     def fetch_payment(self, payment_id):
         return normalise_payment(self.payments[payment_id])
 
+    def link_payments(self, link_id):
+        with self.lock:
+            return sorted((dict(p) for p in self.payments.values() if p.get("_link_id") == link_id),
+                          key=lambda p: p["created_at"])
+
+    def order_payments(self, order_id):
+        with self.lock:
+            return sorted((dict(p) for p in self.payments.values()
+                           if p["order_id"] == order_id and not p.get("_link_id")), key=lambda p: p["created_at"])
+
     # ---- simulator-only: the "customer pays" on the test checkout page ----
     def target(self, obj_id: str) -> dict | None:
         return self.orders.get(obj_id) or self.links.get(obj_id)
@@ -218,6 +243,8 @@ class RazorpaySimulator:
                    "status": "failed" if fail else "captured", "order_id": order_id, "method": method,
                    "captured": not fail, "notes": obj["notes"], "created_at": int(time.time()),
                    "error_description": "Payment declined by the bank (simulated)" if fail else None}
+            if is_link:
+                pay["_link_id"] = obj_id      # simulator bookkeeping for link_payments()
             self.payments[pid] = pay
             if not fail:
                 obj["status"] = "paid"

@@ -8,3 +8,5 @@ e2e/test-results/
 reports/playwright-html/
 reports/lock-dump-*.txt
 reports/~$*
+deploy/production.env
+deploy/*.crt

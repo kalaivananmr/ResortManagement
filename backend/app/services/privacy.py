@@ -268,7 +268,7 @@ def run_retention(db: Session, resort: Resort, today: date | None = None, actor:
 
 
 def daily_retention(db: Session, resort: Resort) -> None:
-    """Hourly job: run once per day (one worker at a time: transaction-level advisory lock)."""
+    """No longer scheduled (CR-10, 8 Dec 2026: guest records are kept). Kept for a deliberate run only."""
     if not db.execute(text("SELECT pg_try_advisory_xact_lock(80038)")).scalar():
         return
     if not db.execute(text("SELECT 1 FROM resort_app.retention_runs WHERE resort_id = :r AND ran_at::date = current_date"),

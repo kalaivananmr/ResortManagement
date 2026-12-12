@@ -67,9 +67,28 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://localhost:5180/*"
       }
+    },
+    {
+      "clientId": "resort-admin-api",
+      "name": "Booking service: staff accounts",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "dev-only-keycloak-admin-api-secret",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false
     }
   ],
   "users": [
+    {
+      "username": "service-account-resort-admin-api",
+      "enabled": true,
+      "serviceAccountClientId": "resort-admin-api",
+      "clientRoles": {
+        "realm-management": ["manage-users", "view-users", "query-users", "view-realm"]
+      }
+    },
     {
       "username": "admin1",
       "enabled": true,

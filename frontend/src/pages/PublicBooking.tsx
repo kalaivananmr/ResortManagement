@@ -1,24 +1,27 @@
-// Customer booking (web): dates & rooms -> price -> OTP -> accept terms -> hold (A5.3, A5.5, A5.11, A9.2).
+// Customer booking (web): dates & guests (whole villa) -> price -> OTP -> accept terms -> hold (A5.3, A5.5, A5.11, A9.2).
 // D-16 (decided): no customer login account; the verified mobile number identifies the guest.
 import { useEffect, useState } from 'react'
 import { marked } from 'marked'
 import { ApiError, api, get, send } from '../api'
-import { Countdown, QuoteView, StayForm, defaultStay, fmtDate, useRooms, type Quote, type Stay } from '../booking'
+import { Countdown, QuoteView, StayForm, defaultStay, fmtDate, fmtTime, useRooms, type Quote, type Stay } from '../booking'
 import { inr, useScrollIntoView, useBranding } from '../ui'
 import { BookingStatusView, PayPanel } from './GuestPayment'
 import { GuestMeals, MealPicker, type FoodSel } from './Food'
 
-type Docs = Record<'TERMS' | 'HOUSE_RULES' | 'PRIVACY_NOTICE', { version: string; rendered: string | null }>
+type Docs = Record<'TERMS' | 'HOUSE_RULES' | 'PRIVACY_NOTICE' | 'CORPORATE_TERMS', { version: string; rendered: string | null }>
 type Held = {
   reference: string
   status: string
   check_in: string
   check_out: string
   rooms: { name: string }[]
+  whole_resort: boolean
   allocation: { status: string; hold_expires_at: string }
   price: { total: number; non_refundable: number }
   terms_accepted: { document: string; version: string }[]
   payment: { note: string }
+  package?: 'CORPORATE' | null
+  outing?: { date: string; start: string; end: string; persons: number } | null
 }
 
 export default function PublicBooking() {
@@ -43,7 +46,7 @@ function PublicHeadText() {
   return (
     <>
       <div className="brand-lg" data-testid="public-name">{b?.property_name ?? 'Lakshmi Resort'}</div>
-      <div className="row" style={{ justifyContent: 'space-between' }}><span className="subtitle" style={{ margin: 0, color: 'var(--brand-ink-soft)' }}>Book a room, or the whole {(b?.property_type ?? 'resort').toLowerCase()}</span><a href="/my" className="head-link" data-testid="my-link">My bookings</a></div>
+      <div className="row" style={{ justifyContent: 'space-between' }}><span className="subtitle" style={{ margin: 0, color: 'var(--brand-ink-soft)' }}>Book the whole {(b?.property_type ?? 'resort').toLowerCase()}</span><a href="/my" className="head-link" data-testid="my-link">My bookings</a></div>
     </>
   )
 }
@@ -96,7 +99,7 @@ function BookingFlow() {
       setErr(d?.errors?.length ? d.errors.join(' · ') : ae.message)
     }
   }
-  const getQuote = () => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', { ...stay, food, promo_code: promo.trim() || null, mobile: mobile.trim() || null })))
+  const getQuote = () => run(async () => setQuote(await send<Quote>('POST', '/api/quotes', { ...stay, food: stay.package ? [] : food, promo_code: promo.trim() || null, mobile: mobile.trim() || null })))
   const requestOtp = () => run(async () => setOtpInfo(await send('POST', '/api/auth/otp/request', { mobile })))
   const verifyOtp = () =>
     run(async () => {
@@ -109,7 +112,7 @@ function BookingFlow() {
       const r = await api<Held>('/api/holds', {
         method: 'POST',
         headers: { 'X-Guest-Token': token!, 'Idempotency-Key': crypto.randomUUID() },
-        body: JSON.stringify({ ...stay, food, promo_code: promo.trim() || null, whatsapp_opt_in: waOptIn, marketing_opt_in: marketing, full_name: name, accept_terms: accept }),
+        body: JSON.stringify({ ...stay, food: stay.package ? [] : food, promo_code: promo.trim() || null, whatsapp_opt_in: waOptIn, marketing_opt_in: marketing, full_name: name, accept_terms: accept }),
       })
       setHeld(r)
     })
@@ -125,28 +128,30 @@ function BookingFlow() {
           <div className="panel" data-testid="hold-confirmation">
             <h2>Your dates are held</h2>
             <div className="banner ok">
-              Booking reference <strong data-testid="hold-reference">{held.reference}</strong> — {held.rooms.map((r) => r.name).join(' + ')},{' '}
-              {fmtDate(held.check_in)} → {fmtDate(held.check_out)}. Status: <strong data-testid="hold-status">{held.status.replace('_', ' ')}</strong>.
+              Booking reference <strong data-testid="hold-reference">{held.reference}</strong> — {held.outing
+                ? <>corporate day outing on {fmtDate(held.outing.date)}, {fmtTime(held.outing.start)}–{fmtTime(held.outing.end)}, {held.outing.persons} persons</>
+                : <>{held.whole_resort ? 'the whole villa' : held.rooms.map((r) => r.name).join(' + ')}, {fmtDate(held.check_in)} → {fmtDate(held.check_out)}</>}. Status: <strong data-testid="hold-status">{held.status.replace('_', ' ')}</strong>.
             </div>
             <div className="cards">
               <div className="card"><div className="k">Hold expires in</div><div className="v"><Countdown until={held.allocation.hold_expires_at} /></div></div>
               <div className="card"><div className="k">Total</div><div className="v" data-testid="hold-total">{inr(held.price.total)}</div></div>
               <div className="card"><div className="k">Non-refundable advance</div><div className="v">{inr(held.price.non_refundable)}</div></div>
             </div>
-            <p>Accepted: {held.terms_accepted.map((t) => `${t.document.replace('_', ' ').toLowerCase()} ${t.version}`).join(', ')}.</p>
-            {token && <GuestMeals reference={held.reference} token={token} />}
+            <p>Accepted: {held.terms_accepted.map((t) => `${t.document.replaceAll('_', ' ').toLowerCase()} ${t.version}`).join(', ')}.</p>
+            {held.outing && <p data-testid="corporate-terms-note">The corporate package terms are sent to you on WhatsApp and e-mail when the booking is confirmed.</p>}
+            {token && !held.outing && <GuestMeals reference={held.reference} token={token} />}
             {quote && token && <PayPanel reference={held.reference} token={token} total={Number(held.price.total)} advance={Number(quote.payment_options.ADVANCE.pay_now)} />}
           </div>
         ) : (
           <>
             <section className="panel">
-              <h2>1. Dates, rooms and guests</h2>
+              <h2>1. {stay.package === 'CORPORATE' ? 'Corporate day outing' : 'Dates and guests'}</h2>
               <StayForm value={stay} onChange={(s) => { setStay(s); setQuote(null); if (s.check_in !== stay.check_in || s.check_out !== stay.check_out) setFood([]) }} rooms={rooms} />
-              <details className="doc-box" data-testid="meals-step" style={{ marginTop: 12 }}>
+              {!stay.package && <details className="doc-box" data-testid="meals-step" style={{ marginTop: 12 }}>
                 <summary>Meals (optional){food.length ? ` — ${food.length} chosen` : ''}</summary>
                 <MealPicker checkIn={stay.check_in} checkOut={stay.check_out} guests={stay.adults + stay.child_ages.length} value={food}
                   onChange={(f) => { setFood(f); setQuote(null) }} />
-              </details>
+              </details>}
               <div className="row" style={{ marginTop: 12 }}>
                 <label className="field"><span className="lbl">Promo code (optional)</span>
                   <input data-testid="promo-code" value={promo} autoComplete="off" onChange={(e) => { setPromo(e.target.value.toUpperCase()); setQuote(null) }} /></label>
@@ -194,13 +199,16 @@ function BookingFlow() {
                 <h2>4. Your details and the house rules</h2>
                 <label className="field" style={{ maxWidth: 360 }}><span className="lbl">Full name</span>
                   <input data-testid="full-name" value={name} onChange={(e) => setName(e.target.value)} /></label>
-                {docs && (
-                  <details className="doc-box" open>
-                    <summary>House rules ({docs.HOUSE_RULES.version}) and terms ({docs.TERMS.version})</summary>
-                    <div className="doc" data-testid="house-rules-text" dangerouslySetInnerHTML={{ __html: marked.parse(docs.HOUSE_RULES.rendered ?? '', { async: false }) as string }} />
-                    <div className="doc" dangerouslySetInnerHTML={{ __html: marked.parse(docs.TERMS.rendered ?? '', { async: false }) as string }} />
-                  </details>
-                )}
+                {docs && (() => {
+                  const terms = stay.package === 'CORPORATE' ? docs.CORPORATE_TERMS : docs.TERMS   // CR-8: own terms
+                  return (
+                    <details className="doc-box" open>
+                      <summary>House rules ({docs.HOUSE_RULES.version}) and {stay.package === 'CORPORATE' ? 'corporate package terms' : 'terms'} ({terms.version})</summary>
+                      <div className="doc" data-testid="house-rules-text" dangerouslySetInnerHTML={{ __html: marked.parse(docs.HOUSE_RULES.rendered ?? '', { async: false }) as string }} />
+                      <div className="doc" data-testid="terms-text" dangerouslySetInnerHTML={{ __html: marked.parse(terms.rendered ?? '', { async: false }) as string }} />
+                    </details>
+                  )
+                })()}
                 <label className="row" style={{ margin: '12px 0' }}>
                   <input type="checkbox" data-testid="accept-terms" checked={accept} onChange={(e) => setAccept(e.target.checked)} />
                   I accept the terms and house rules, and I have read the privacy notice.

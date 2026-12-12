@@ -6,8 +6,9 @@
   rooms are released and nothing is refunded.
 * D-22: early check-in / late check-out only if the room is free the night before / after; the
   charge is an administrator setting (empty = not offered).
-* D-23: a security deposit is collected at check-in if the administrator has set an amount, and
-  returned at check-out (with any deduction and its reason).
+* D-23: a security deposit can be collected at check-in when the administrator has set an amount, and is
+  returned at check-out (with any deduction and its reason). CR-9 (8 Dec 2026): the deposit is optional; the
+  front desk decides per booking.
 * Item 3: a balance due before check-in blocks check-in unless a manager records an exception;
   at check-out anything unpaid becomes a pending bill.
 * D-27: the tax invoice is issued at check-out.
@@ -182,8 +183,9 @@ def check_in(db: Session, resort: Resort, booking: Booking, guests: list[dict], 
         raise HTTPException(409, "The stay has ended; mark the booking as a no-show instead")
     early_ok = db.scalar(select(BookingAmendment).where(BookingAmendment.booking_id == booking.id,
                                                         BookingAmendment.amendment_type == "EARLY_CHECKIN"))
-    if today == booking.check_in and local_now.time() < cfg.check_in_time and not early_ok:
-        raise HTTPException(409, f"Check-in time is {cfg.check_in_time.strftime('%I:%M %p').lstrip('0')}; "
+    start = cfg.corporate_check_in_time if booking.package_code == "CORPORATE" else cfg.check_in_time
+    if today == booking.check_in and local_now.time() < start and not early_ok:
+        raise HTTPException(409, f"Check-in time is {start.strftime('%I:%M %p').lstrip('0')}; "
                                  f"grant early check-in first")
     rows = {g.id: g for g in db.scalars(select(BookingGuest).where(BookingGuest.booking_id == booking.id))}
     given = {int(g["guest_id"]): g for g in guests}
@@ -218,10 +220,9 @@ def check_in(db: Session, resort: Resort, booking: Booking, guests: list[dict], 
                     entity_id=booking.booking_reference, action="CHECKIN_BALANCE_EXCEPTION", before=None,
                     after={"amount_due": booking.amount_due, "reason": override_reason})
     dep = None
-    if cfg.security_deposit_amount:
-        if not deposit or deposit.get("method") not in ("CASH", "UPI"):
-            raise HTTPException(422, f"Collect the security deposit of {fmt_inr(cfg.security_deposit_amount)} "
-                                     f"(cash or UPI) to check in")
+    if cfg.security_deposit_amount and deposit and deposit.get("method"):   # CR-9: optional
+        if deposit["method"] not in ("CASH", "UPI"):
+            raise HTTPException(422, "The security deposit is taken in cash or by UPI")
         if deposit["method"] == "UPI" and not deposit.get("reference"):
             raise HTTPException(422, "Enter the UPI reference of the deposit")
         dep = db.execute(text(
@@ -328,6 +329,7 @@ def check_out(db: Session, resort: Resort, booking: Booking, deduction: Decimal,
     except HTTPException as exc:
         sp.rollback()
         inv_note = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+    bill = invoices.send_bill(db, resort, booking, inv) if inv else None     # 12 Dec 2026: the bill on WhatsApp
     write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="bookings", entity_id=booking.booking_reference,
                 action="CHECK_OUT", before={"status": "CHECKED_IN"},
                 after={"status": "CHECKED_OUT", "payment_state": state, "deposit_returned": returned,
@@ -335,7 +337,7 @@ def check_out(db: Session, resort: Resort, booking: Booking, deduction: Decimal,
     return {"status": booking.status, "payment_state": state, "amount_due": booking.amount_due,
             "deposit_returned": returned, "deduction": deduction if dep else None,
             "invoice": inv.document_number if inv else None, "invoice_id": inv.id if inv else None,
-            "invoice_note": inv_note}
+            "invoice_note": inv_note, "bill_queued": bool(bill)}
 
 
 # ---------------------------------------------------------------- no-show (D-21)
@@ -376,7 +378,7 @@ def mark_no_show(db: Session, resort: Resort, booking: Booking, reason: str, act
     state = payments.recompute(db, booking, "STAFF", "no-show", actor)
     payments._notify(db, booking, "NO_SHOW",
                      f"{resort.name}: booking {booking.booking_reference} for {booking.check_in:%d %b %Y} was marked as a "
-                     f"no-show and the rooms released. As per the cancellation policy, no refund is due.",
+                     f"no-show and the {resort.property_type.lower()} released. As per the cancellation policy, no refund is due.",
                      f"Booking {booking.booking_reference}: no-show", "NO_SHOW")
     write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="bookings", entity_id=booking.booking_reference,
                 action="NO_SHOW", before={"status": "CONFIRMED"}, after={"status": "NO_SHOW", "reason": reason})
@@ -431,11 +433,12 @@ def front_desk(db: Session, resort: Resort) -> dict:
 
     def q(where: str) -> list[dict]:
         return [dict(r._mapping) for r in db.execute(text(f"""
-            SELECT b.booking_reference AS reference, b.status::text AS status, b.check_in, b.check_out,
+            SELECT b.booking_reference AS reference, b.status::text AS status, b.check_in, b.check_out, b.package_code,
                    c.full_name AS guest, c.mobile_e164 AS mobile, b.guest_count, b.adult_count, b.amount_due,
                    b.payment_state::text AS payment_state, b.checked_in_at, b.checked_out_at,
-                   (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
-                     JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id) AS rooms,
+                   (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)
+                     ELSE (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
+                     JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id) END) AS rooms,
                    (SELECT status FROM resort_app.security_deposits d WHERE d.booking_id = b.id) AS deposit
               FROM resort_app.bookings b JOIN resort_app.customers c ON c.id = b.customer_id
              WHERE b.resort_id = :r AND {where} ORDER BY b.check_in, b.booking_reference"""), {"r": resort.id, "d": today})]
@@ -444,5 +447,7 @@ def front_desk(db: Session, resort: Resort) -> dict:
             "arrivals": q("((b.check_in = :d AND b.status IN ('CONFIRMED', 'CHECKED_IN')) OR "
                           "(b.status = 'CONFIRMED' AND b.check_in < :d AND b.check_out > :d))"),
             "in_house": q("b.status = 'CHECKED_IN'"),
-            "departures": q("b.check_out = :d AND b.status IN ('CHECKED_IN', 'CHECKED_OUT')"),
+            # CR-8: a corporate day outing leaves on the same day
+            "departures": q("(CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END) = :d "
+                            "AND b.status IN ('CHECKED_IN', 'CHECKED_OUT')"),
             "late_arrivals": late_arrivals(db, resort)}

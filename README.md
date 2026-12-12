@@ -1,7 +1,7 @@
 # Lakshmi Resort – Booking Management System
 
 Implementation of *Resort Booking Management System Development Specification v2.0*.
-**Current state: all 8 phases built, plus version 1.1 change requests (1 Dec 2026).** Reports for Phases 1-8 and v1.1 are in `reports/`. Business decisions: `docs/decisions.md`.
+**Current state: release 1.2.0: all 8 phases, the version 1.1 change requests (1 Dec 2026), the change requests of 4 Dec 2026, and a production installation for Windows (`deploy/`).** Reports for Phases 1-8 and v1.1 are in `reports/`. Business decisions: `docs/decisions.md`.
 
 ## Layout
 | Folder | Contents |
@@ -9,10 +9,14 @@ Implementation of *Resort Booking Management System Development Specification v2
 | `backend/` | FastAPI API, Alembic migrations (`app/migrations`, DDL taken verbatim from spec Part B), seed, pytest suite |
 | `frontend/` | React + TypeScript staff/admin portal (OIDC + PKCE against Keycloak) |
 | `e2e/` | Playwright end-to-end tests (system Chrome) |
-| `infra/keycloak/` | Realm import: roles, `resort-web` client, test users with TOTP |
+| `infra/keycloak/` | Realm import for development: roles, `resort-web` client, test users with TOTP |
+| `deploy/` | Production installation for a Windows server: compose file, HTTPS proxy, production realm, double-click tools, Deployment Guide |
 | `reports/` | Test report (.docx), screenshots, pytest/Playwright results |
 
-## Run
+## Production (the resort's Windows server)
+Everything for a real installation is in `deploy/`: start with `deploy/Lakshmi_Resort_Deployment_Guide_v1.2.docx` (written for a non-technical reader), then `deploy/Install.cmd`. `deploy/README.md` is the technician's summary. The development set-up below must never be used for the resort.
+
+## Run (development and test)
 ```
 docker compose --profile app up -d --build     # db, keycloak, api (migrate + seed), web
 ```

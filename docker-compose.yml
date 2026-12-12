@@ -18,7 +18,7 @@ services:
       POSTGRES_DB: resort
       POSTGRES_USER: resort_migrator          # migration role (owns schema objects)
       POSTGRES_PASSWORD: ${MIGRATOR_DB_PASSWORD:-migrator_dev_pw}
-    ports: ["55433:5432"]
+    ports: ["127.0.0.1:55433:5432"]
     volumes: [dbdata:/var/lib/postgresql/data, dbbackups:/backups]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U resort_migrator -d resort"]
@@ -33,7 +33,7 @@ services:
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_ADMIN_PASSWORD:-kcadmin_dev_pw}
       KC_HOSTNAME: http://localhost:8180
       KC_HEALTH_ENABLED: "true"
-    ports: ["8180:8080"]
+    ports: ["127.0.0.1:8180:8080"]
     volumes:
       - ./infra/keycloak/realm-lakshmi-resort.json:/opt/keycloak/data/import/realm-lakshmi-resort.json:ro
 
@@ -56,11 +56,21 @@ services:
       RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
       RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
       RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-dev-only-razorpay-webhook-secret}
+      # WhatsApp (Meta Cloud API). Until WHATSAPP_PROVIDER=meta, the WhatsApp SIMULATOR is used (test only).
+      WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-simulator}
+      WHATSAPP_API_VERSION: ${WHATSAPP_API_VERSION:-v21.0}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      WHATSAPP_BUSINESS_ACCOUNT_ID: ${WHATSAPP_BUSINESS_ACCOUNT_ID:-}
+      WHATSAPP_BOOKING_FLOW_ID: ${WHATSAPP_BOOKING_FLOW_ID:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-dev-only-whatsapp-app-secret}
+      WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-dev-only-whatsapp-verify-token}
+      KEYCLOAK_BASE_URL: http://keycloak:8080   # CR-8: staff users are created through Keycloak's admin API
       ID_COPY_KEY: ${ID_COPY_KEY:-ZGV2LW9ubHktaWQtY29weS1rZXktY2hhbmdlLW1lITE=}   # dev only: photo-ID copies (D-20)
       PUBLIC_API_URL: http://localhost:8010
       PUBLIC_WEB_URL: http://localhost:5180
       API_WORKERS: ${API_WORKERS:-}           # empty = 4 with Razorpay, 1 with the simulator
-    ports: ["8010:8010"]
+    ports: ["127.0.0.1:8010:8010"]
     depends_on:
       db: { condition: service_healthy }
 
@@ -71,7 +81,7 @@ services:
       args:
         VITE_API_URL: http://localhost:8010
         VITE_OIDC_AUTHORITY: http://localhost:8180/realms/lakshmi-resort
-    ports: ["5180:80"]
+    ports: ["127.0.0.1:5180:80"]
     depends_on: [api]
 
 volumes:

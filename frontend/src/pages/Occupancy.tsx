@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ApiError, send } from '../api'
+import { AgeList } from '../booking'
 import { Page } from '../ui'
 
 type Result = {
@@ -14,7 +15,7 @@ type Result = {
 }
 
 export default function Occupancy() {
-  const [ages, setAges] = useState('35, 33, 13, 12, 6')
+  const [ages, setAges] = useState<number[]>([35, 33, 13, 12, 6])
   const [stayDate, setStayDate] = useState('')
   const [res, setRes] = useState<Result | null>(null)
   const [err, setErr] = useState('')
@@ -22,8 +23,7 @@ export default function Occupancy() {
   const check = async () => {
     setErr('')
     try {
-      const guest_ages = ages.split(/[\s,]+/).filter(Boolean).map(Number)
-      setRes(await send<Result>('POST', '/api/occupancy/check', { guest_ages, stay_date: stayDate || null }))
+      setRes(await send<Result>('POST', '/api/occupancy/check', { guest_ages: ages, stay_date: stayDate || null }))
     } catch (e) {
       setRes(null)
       setErr((e as ApiError).message)
@@ -33,11 +33,11 @@ export default function Occupancy() {
   return (
     <Page title="Occupancy & guest ages" subtitle="Classifies each guest as adult or child and checks the configured occupancy limits (A4). No limit is hard-coded.">
       <div className="panel">
-        <div className="row">
-          <label className="field" style={{ flex: 1 }}>
-            <span className="lbl">Guest ages (comma-separated)</span>
-            <input data-testid="ages" value={ages} onChange={(e) => setAges(e.target.value)} />
-          </label>
+        <div className="field">
+          <span className="lbl">Guests and their ages ({ages.length})</span>
+          <AgeList value={ages} onChange={setAges} testPrefix="age" noun="Guest" addLabel="+ Add guest" />
+        </div>
+        <div className="row" style={{ marginTop: 12 }}>
           <label className="field">
             <span className="lbl">Stay date (optional)</span>
             <input type="date" data-testid="stay-date" value={stayDate} onChange={(e) => setStayDate(e.target.value)} />

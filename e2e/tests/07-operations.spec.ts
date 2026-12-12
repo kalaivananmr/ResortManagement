@@ -177,7 +177,7 @@ test.describe.serial('Phase 5: operations', () => {
     await s.close()
   })
 
-  test('E2E-51 (D-21) late arrival reminder; staff mark a no-show; rooms released, no refund', async ({ browser }) => {
+  test('E2E-51 (D-21) late arrival reminder; staff mark a no-show; the villa released, no refund', async ({ browser }) => {
     noShowRef = await bookAndPay(page, day(10, 5), 'R3', '98453 50004', 'Never Came', 'pay-full')
     script('arrive.py', noShowRef)
     const s = await staffPage(browser, 'frontdesk1')
@@ -187,7 +187,7 @@ test.describe.serial('Phase 5: operations', () => {
     await shot(s, 'E2E-51-a-late-arrivals')
     s.once('dialog', (d) => d.accept('Guest did not arrive; phone switched off'))
     await s.getByTestId(`noshow-${noShowRef}`).click()
-    await expect(s.getByTestId('ops-message')).toContainText('marked as a no-show; rooms released; no refund')
+    await expect(s.getByTestId('ops-message')).toContainText('marked as a no-show; the villa released; no refund')
     await s.goto(`/bookings/${noShowRef}`)
     await expect(s.getByTestId('detail-status')).toContainText('NO SHOW')
     await expect(s.getByTestId('pd-due')).toHaveText('₹0')

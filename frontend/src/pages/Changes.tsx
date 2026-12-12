@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError, api, send } from '../api'
-import { fmtDate } from '../booking'
+import { addDays, fmtDate } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 
 type Preview = {
@@ -84,7 +84,7 @@ type Quote = {
   new_policy: { policy_name: string; tiers: { tier: number; min_hours: string; max_hours: string | null; refund_percentage: string }[] }; policy_changed: boolean
 }
 
-export function DateChangePanel({ reference, status, reload }: { reference: string; status: string; reload: () => void }) {
+export function DateChangePanel({ reference, status, reload, corporate = false }: { reference: string; status: string; reload: () => void; corporate?: boolean }) {
   const me = useMe()
   const [dates, setDates] = useState({ check_in: '', check_out: '' })
   const [rates, setRates] = useState<Record<string, string>>({})
@@ -114,8 +114,10 @@ export function DateChangePanel({ reference, status, reload }: { reference: stri
       <p className="subtitle">New nights are charged from the price list as it stood when the booking was made. Money paid carries over.</p>
       {msg && <div ref={ref} className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="dc-message">{msg.text}</div>}
       <div className="row">
-        <label className="field"><span className="lbl">New check-in</span><input type="date" data-testid="dc-in" value={dates.check_in} onChange={(e) => setDates({ ...dates, check_in: e.target.value })} /></label>
-        <label className="field"><span className="lbl">New check-out</span><input type="date" data-testid="dc-out" value={dates.check_out} onChange={(e) => setDates({ ...dates, check_out: e.target.value })} /></label>
+        <label className="field"><span className="lbl">New check-in</span><input type="date" data-testid="dc-in" value={dates.check_in} onChange={(e) => setDates({ check_in: e.target.value, check_out: e.target.value ? addDays(e.target.value, 1) : dates.check_out })} /></label>
+        {corporate
+          ? <label className="field"><span className="lbl">To date</span><input type="date" data-testid="dc-out" value={dates.check_in} readOnly disabled title="A corporate day outing ends the same day" /></label>
+          : <label className="field"><span className="lbl">New check-out</span><input type="date" data-testid="dc-out" value={dates.check_out} min={dates.check_in ? addDays(dates.check_in, 1) : undefined} onChange={(e) => setDates({ ...dates, check_out: e.target.value })} /></label>}
         <button className="secondary" data-testid="dc-quote" style={{ marginTop: 18 }} disabled={!dates.check_in || !dates.check_out} onClick={getQuote}>Show the cost</button>
       </div>
       {q && (
@@ -243,7 +245,7 @@ export function GuestRequestForm({ reference, token }: { reference: string; toke
       <p className="subtitle">Send a request and the resort team will contact you. Cancellations and date changes are made by the resort.</p>
       <div className="row">
         <select data-testid="gr-type" value={type} onChange={(e) => setType(e.target.value)}><option value="CANCEL">Cancel my booking</option><option value="DATE_CHANGE">Change my dates</option><option value="OTHER">Something else</option></select>
-        {type === 'DATE_CHANGE' && <><input type="date" value={dates.preferred_check_in} onChange={(e) => setDates({ ...dates, preferred_check_in: e.target.value })} /><input type="date" value={dates.preferred_check_out} onChange={(e) => setDates({ ...dates, preferred_check_out: e.target.value })} /></>}
+        {type === 'DATE_CHANGE' && <><input type="date" value={dates.preferred_check_in} onChange={(e) => setDates({ preferred_check_in: e.target.value, preferred_check_out: e.target.value ? addDays(e.target.value, 1) : dates.preferred_check_out })} /><input type="date" value={dates.preferred_check_out} onChange={(e) => setDates({ ...dates, preferred_check_out: e.target.value })} /></>}
       </div>
       <textarea data-testid="gr-message" style={{ minHeight: 70, marginTop: 8 }} placeholder="Your message" value={message} onChange={(e) => setMessage(e.target.value)} />
       <button data-testid="gr-send" disabled={message.trim().length < 3} style={{ marginTop: 8 }} onClick={async () => {

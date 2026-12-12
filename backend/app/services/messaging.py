@@ -35,6 +35,7 @@ log = logging.getLogger("messaging")
 MAX_ATTEMPTS = 5
 WINDOW = timedelta(hours=24)
 SERVICE_EVENTS = {"CHATBOT_REPLY", "STAFF_REPLY"}     # answers inside a conversation the customer started
+STAFF_EVENTS = {"PAYMENT_CHECK"}      # 12 Dec 2026: to the resort's own WhatsApp number: no guest opt-in applies
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
 
@@ -65,6 +66,25 @@ class WhatsAppSimulator:
     def send_template(self, to: str, template: str, params: list[str]) -> str:
         return f"wamid.SIM{uuid.uuid4().hex[:20]}"
 
+    def send_image(self, to: str, png: bytes, caption: str, filename: str) -> str:
+        return f"wamid.SIM{uuid.uuid4().hex[:20]}"
+
+    def send_document(self, to: str, pdf: bytes, caption: str, filename: str) -> str:
+        return f"wamid.SIM{uuid.uuid4().hex[:20]}"
+
+    def send_document_template(self, to: str, template: str, params: list[str], pdf: bytes, filename: str) -> str:
+        return f"wamid.SIM{uuid.uuid4().hex[:20]}"
+
+    def send_flow(self, to: str, body: str, cta: str, data: dict, token: str) -> str:
+        return f"wamid.SIM{uuid.uuid4().hex[:20]}"
+
+    def send_buttons(self, to: str, body: str, buttons: list[dict], image: tuple[bytes, str] | None) -> str:
+        return f"wamid.SIM{uuid.uuid4().hex[:20]}"
+
+    def send_buttons_template(self, to: str, template: str, params: list[str], buttons: list[dict],
+                              image: tuple[bytes, str] | None) -> str:
+        return f"wamid.SIM{uuid.uuid4().hex[:20]}"
+
 
 class MetaCloudSender:  # pragma: no cover - needs the resort's Meta Business account (item 11)
     """Meta WhatsApp Cloud API: POST /{phone-number-id}/messages with the system-user access token."""
@@ -86,6 +106,86 @@ class MetaCloudSender:  # pragma: no cover - needs the resort's Meta Business ac
                            "template": {"name": template, "language": {"code": "en"},
                                         "components": [{"type": "body", "parameters": [
                                             {"type": "text", "text": str(p)[:1000]} for p in params]}]}})
+
+    def _upload(self, content: bytes, filename: str, mime: str) -> str:
+        """Upload a file to WhatsApp (POST /{phone-number-id}/media); returns the media id."""
+        import httpx
+        base = f"https://graph.facebook.com/{settings.whatsapp_api_version}/{settings.whatsapp_phone_number_id}"
+        r = httpx.post(f"{base}/media", headers={"Authorization": f"Bearer {settings.whatsapp_access_token}"},
+                       data={"messaging_product": "whatsapp", "type": mime},
+                       files={"file": (filename, content, mime)}, timeout=30)
+        r.raise_for_status()
+        return r.json()["id"]
+
+    def send_image(self, to: str, png: bytes, caption: str, filename: str) -> str:
+        return self._post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "image",
+                           "image": {"id": self._upload(png, filename, "image/png"), "caption": caption[:1024]}})
+
+    def send_document(self, to: str, pdf: bytes, caption: str, filename: str) -> str:
+        """12 Dec 2026: a PDF (rules and regulations, the bill) inside the 24-hour window."""
+        return self._post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "document",
+                           "document": {"id": self._upload(pdf, filename, "application/pdf"),
+                                        "filename": filename, "caption": caption[:1024]}})
+
+    def send_document_template(self, to: str, template: str, params: list[str], pdf: bytes, filename: str) -> str:
+        """Outside the window: an approved template whose header is a document."""
+        media = self._upload(pdf, filename, "application/pdf")
+        return self._post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "template",
+                           "template": {"name": template, "language": {"code": "en"}, "components": [
+                               {"type": "header", "parameters": [{"type": "document",
+                                                                  "document": {"id": media, "filename": filename}}]},
+                               {"type": "body", "parameters": [{"type": "text", "text": str(p)[:1000]}
+                                                               for p in params]}]}})
+
+    def send_flow(self, to: str, body: str, cta: str, data: dict, token: str) -> str:
+        """12 Dec 2026: the booking form (a published WhatsApp Flow, app/booking_form.flow.json):
+        calendars for the dates and boxes for the guests, filled in inside the chat."""
+        return self._post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "interactive",
+                           "interactive": {"type": "flow", "body": {"text": body[:1024]}, "action": {
+                               "name": "flow", "parameters": {
+                                   "flow_message_version": "3", "flow_token": token,
+                                   "flow_id": settings.whatsapp_booking_flow_id, "flow_cta": cta[:20],
+                                   "flow_action": "navigate",
+                                   "flow_action_payload": {"screen": "BOOKING", "data": data}}}}})
+
+    def send_buttons(self, to: str, body: str, buttons: list[dict], image: tuple[bytes, str] | None) -> str:
+        """12 Dec 2026: reply buttons (at most 3), with a picture on top (the guest's payment screenshot)."""
+        msg: dict = {"type": "button", "body": {"text": body[:1024]}, "action": {"buttons": [
+            {"type": "reply", "reply": {"id": b["id"][:256], "title": b["title"][:20]}} for b in buttons[:3]]}}
+        if image:
+            msg["header"] = {"type": "image", "image": {"id": self._upload(image[0], "payment.jpg", image[1])}}
+        return self._post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "interactive",
+                           "interactive": msg})
+
+    def send_buttons_template(self, to: str, template: str, params: list[str], buttons: list[dict],
+                              image: tuple[bytes, str] | None) -> str:
+        """Outside the window: an approved template with an image header and quick-reply buttons; each button
+        carries its payload."""
+        comps: list[dict] = []
+        if image:
+            comps.append({"type": "header", "parameters": [{"type": "image", "image": {
+                "id": self._upload(image[0], "payment.jpg", image[1])}}]})
+        # template parameters may not hold line breaks
+        comps.append({"type": "body", "parameters": [{"type": "text", "text": " | ".join(
+            ln for ln in str(p).splitlines() if ln.strip())[:1000]} for p in params]})
+        comps += [{"type": "button", "sub_type": "quick_reply", "index": str(i),
+                   "parameters": [{"type": "payload", "payload": b["id"]}]} for i, b in enumerate(buttons[:3])]
+        return self._post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "template",
+                           "template": {"name": template, "language": {"code": "en"}, "components": comps}})
+
+    def download_media(self, media_id: str) -> tuple[bytes, str]:
+        """An image the guest sent (GET /{media-id} gives a short-lived URL; the file needs the same token)."""
+        import httpx
+        auth = {"Authorization": f"Bearer {settings.whatsapp_access_token}"}
+        meta = httpx.get(f"https://graph.facebook.com/{settings.whatsapp_api_version}/{media_id}", headers=auth,
+                         timeout=15)
+        meta.raise_for_status()
+        info = meta.json()
+        if int(info.get("file_size") or 0) > 10 * 1024 * 1024:
+            raise ValueError("picture larger than 10 MB")
+        r = httpx.get(info["url"], headers=auth, timeout=30)
+        r.raise_for_status()
+        return r.content, info.get("mime_type") or "image/jpeg"
 
 
 def whatsapp_sender():
@@ -159,7 +259,8 @@ def queue(db: Session, *, resort_id: int, event_code: str, channel: str, to: str
             if channel == "WHATSAPP" and t.provider_template_name:
                 payload["template_name"], payload["template_params"] = t.provider_template_name, r[1]
     status, err = "PENDING", None
-    if channel == "WHATSAPP" and event_code not in SERVICE_EVENTS and not has_whatsapp_consent(db, customer_id):
+    if channel == "WHATSAPP" and event_code not in SERVICE_EVENTS | STAFF_EVENTS and \
+            not has_whatsapp_consent(db, customer_id):
         status, err = "SKIPPED_NO_CONSENT", "No WhatsApp opt-in recorded for this customer"
     nid = db.execute(text(
         "INSERT INTO resort_app.notifications (resort_id, booking_id, customer_id, event_code, channel, dedupe_key, "
@@ -180,9 +281,49 @@ def queue(db: Session, *, resort_id: int, event_code: str, channel: str, to: str
 
 # ---------------------------------------------------------------- dispatch
 
+def booking_form_available() -> bool:
+    """The booking form needs a published WhatsApp Flow with the real connection; the simulator draws its own."""
+    return settings.whatsapp_provider != "meta" or bool(settings.whatsapp_booking_flow_id)
+
+
 def _send_whatsapp(db: Session, resort_id: int, nid: int, event: str, payload: dict) -> str:
     to = payload["to"]
-    if window_open(db, resort_id, to):
+    doc, flow, buttons = payload.get("document"), payload.get("flow"), payload.get("buttons")
+    mtype = "text"
+    if doc:     # 12 Dec 2026: a PDF (rules and regulations with the confirmation, the bill at check-out)
+        from app.services import pdfs
+        pdf, filename = pdfs.build(db, doc)
+        mtype = "document"
+        if window_open(db, resort_id, to):
+            mode, msg_id = "TEXT", whatsapp_sender().send_document(to, pdf, payload.get("body", ""), filename)
+        elif payload.get("template_name"):
+            mode = "TEMPLATE"
+            msg_id = whatsapp_sender().send_document_template(to, payload["template_name"],
+                                                              payload.get("template_params") or [], pdf, filename)
+        else:
+            raise PermanentFailure("Outside the 24-hour window and no approved WhatsApp template with a document")
+    elif flow:
+        if not window_open(db, resort_id, to):
+            raise PermanentFailure("The 24-hour WhatsApp window has closed; the booking form cannot be sent")
+        mode, mtype = "TEXT", "flow"
+        msg_id = whatsapp_sender().send_flow(to, payload.get("body", ""), flow.get("cta", "Booking form"),
+                                             flow.get("data") or {}, flow.get("token", ""))
+    elif buttons:   # 12 Dec 2026: "payment received? Yes / No" to the resort's number, with the screenshot
+        image = None
+        if payload.get("proof_id"):
+            p = db.execute(text("SELECT content, mime_type FROM resort_app.payment_proofs WHERE id = :i"),
+                           {"i": payload["proof_id"]}).first()
+            image = (bytes(p.content), p.mime_type) if p else None
+        mtype = "buttons"
+        if window_open(db, resort_id, to):
+            mode, msg_id = "TEXT", whatsapp_sender().send_buttons(to, payload.get("body", ""), buttons, image)
+        elif payload.get("template_name"):
+            mode = "TEMPLATE"
+            msg_id = whatsapp_sender().send_buttons_template(to, payload["template_name"],
+                                                             payload.get("template_params") or [], buttons, image)
+        else:
+            raise PermanentFailure("Outside the 24-hour window and no approved WhatsApp template with buttons")
+    elif window_open(db, resort_id, to):
         mode, msg_id = "TEXT", whatsapp_sender().send_text(to, payload.get("body", ""))
     elif event in SERVICE_EVENTS:
         raise PermanentFailure("The 24-hour WhatsApp window has closed; a free-text reply cannot be sent")
@@ -199,10 +340,14 @@ def _send_whatsapp(db: Session, resort_id: int, nid: int, event: str, payload: d
         "message_type, message_text, delivery_status, template_name, sender, sent_by_user_id, notification_id) "
         "VALUES (:e, :c, :m, 'OUTBOUND', :t, :x, 'SENT', :tn, :s, :u, :n)"),
         {"e": conv.enquiry_id if conv else None, "c": conv.id if conv else None, "m": msg_id,
-         "t": "template" if mode == "TEMPLATE" else "text", "x": payload.get("body"),
+         "t": mtype if mtype != "text" else ("template" if mode == "TEMPLATE" else "text"), "x": payload.get("body"),
          "tn": payload.get("template_name") if mode == "TEMPLATE" else None,
          "s": {"CHATBOT_REPLY": "BOT", "STAFF_REPLY": "STAFF"}.get(event, "SYSTEM"),
          "u": payload.get("sent_by_user_id"), "n": nid})
+    if doc and doc.get("kind") == "invoice" and doc.get("booking_id"):
+        # 12 Dec 2026: the booking shows "Bill sent" once the bill has gone to the guest's WhatsApp
+        db.execute(text("UPDATE resort_app.bookings SET bill_sent_at = now() WHERE id = :b AND bill_sent_at IS NULL"),
+                   {"b": doc["booking_id"]})
     return msg_id
 
 

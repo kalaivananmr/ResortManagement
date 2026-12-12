@@ -132,6 +132,7 @@ class Booking(Base):
     amount_paid: Mapped[Decimal]
     amount_due: Mapped[Decimal]
     whole_resort: Mapped[bool]
+    package_code: Mapped[str | None] = mapped_column(default=None)   # CR-8: CORPORATE = day outing
     rounding_adjustment: Mapped[Decimal]
     price_list_as_of: Mapped[datetime | None]
     customer_mobile_verified: Mapped[bool]
@@ -144,6 +145,7 @@ class Booking(Base):
     enquiry_id: Mapped[int | None]
     checked_in_at: Mapped[datetime | None]
     checked_out_at: Mapped[datetime | None]
+    bill_sent_at: Mapped[datetime | None]          # 12 Dec 2026: the bill went to the guest's WhatsApp
     amount_refunded: Mapped[Decimal]
     next_due_at: Mapped[datetime | None]
     payment_state_updated_at: Mapped[datetime | None]

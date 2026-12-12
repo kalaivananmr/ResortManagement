@@ -41,7 +41,10 @@ def _next_number(db: Session, resort_id: int, fy: str, doc_type: str) -> int:
                            "RETURNING next_number - 1"), {"r": resort_id, "f": fy, "t": doc_type}).scalar()
 
 
-def seller(resort: Resort) -> dict:
+def seller(resort: Resort, gst: bool = True) -> dict:
+    if not gst:   # 9 Dec 2026: a booking without GST gets a plain invoice; no GSTIN is needed or printed
+        return {"legal_name": resort.legal_name or resort.name, "trade_name": resort.name, "gstin": None,
+                "address": resort.billing_address or "", "state": resort.state_name, "state_code": None}
     if not (resort.gstin and resort.legal_name and resort.billing_address):
         raise HTTPException(409, "GST details are not set. The administrator must enter the legal name, GSTIN "
                                  "and address (Configuration > Business and GST details)")
@@ -59,7 +62,8 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
     existing = db.scalar(select(Invoice).where(Invoice.booking_id == booking.id, Invoice.document_type == "INVOICE"))
     if existing:
         raise HTTPException(409, f"Invoice {existing.document_number} already exists; print a duplicate instead")
-    sel = seller(resort)
+    gst = bool(booking.tax_amount)   # GST switched off when the booking was priced: no tax on it
+    sel = seller(resort, gst)
     cust = db.get(Customer, booking.customer_id)
     from app.models_booking import current_lines_filter
     lines = db.scalars(select(BookingPriceLine).where(current_lines_filter(booking.id))
@@ -73,7 +77,7 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
     fy, fy_short = financial_year(today)
     number = f"{resort.invoice_prefix}/{fy_short}/{_next_number(db, resort.id, fy, 'INVOICE'):06d}"
     breakdown = {
-        "title": "TAX INVOICE", "seller": sel, "place_of_supply": sel["state"],
+        "title": "TAX INVOICE" if gst else "INVOICE", "seller": sel, "place_of_supply": sel["state"],
         "buyer": {"name": cust.full_name, "mobile": cust.mobile_e164, "email": cust.email, "gstin": None},
         "reverse_charge": "No", "sac": SAC_ACCOMMODATION, "financial_year": fy,
         "stay": {"reference": booking.booking_reference, "check_in": str(booking.check_in),
@@ -146,3 +150,27 @@ def document_view(inv: Invoice) -> dict:
 def for_booking(db: Session, booking: Booking) -> list[dict]:
     return [document_view(i) for i in db.scalars(select(Invoice).where(Invoice.booking_id == booking.id)
                                                  .order_by(Invoice.id))]
+
+
+def send_bill(db: Session, resort: Resort, booking: Booking, inv: Invoice, *, resend: bool = False) -> int | None:
+    """12 Dec 2026: the bill of the stay (the invoice as a PDF) with the stay details goes to the guest's WhatsApp
+    when the guest checks out. The booking is marked "bill sent" when WhatsApp accepts the message (dispatcher)."""
+    from app.services import messaging
+    from app.services.payments import template_values
+    from app.services.terms_service import fmt_inr
+    cust = db.get(Customer, booking.customer_id)
+    if not cust or not cust.mobile_e164:
+        return None
+    nights = (booking.check_out - booking.check_in).days
+    stay = (f"{booking.check_in:%d %b %Y}" if booking.package_code == "CORPORATE" else
+            f"{booking.check_in:%d %b} to {booking.check_out:%d %b %Y}, {nights} night{'s' if nights != 1 else ''}")
+    paid = booking.amount_paid - booking.amount_refunded
+    body = (f"{resort.name}: thank you for staying with us. Your bill for booking {booking.booking_reference} "
+            f"({stay}, {booking.guest_count} guests): invoice {inv.document_number}, total {fmt_inr(inv.total_amount)}, "
+            f"paid {fmt_inr(paid)}" + (f", balance due {fmt_inr(booking.amount_due)}." if booking.amount_due else "."))
+    key = f"booking:{booking.id}:BILL:{inv.id}" + (f":{datetime.now(timezone.utc):%Y%m%d%H%M%S%f}" if resend else "")
+    return messaging.queue(
+        db, resort_id=resort.id, booking_id=booking.id, customer_id=cust.id, event_code="STAY_BILL", channel="WHATSAPP",
+        to=cust.mobile_e164, subject=f"Invoice {inv.document_number}", body=body, dedupe_key=key + ":WHATSAPP",
+        values=template_values(db, booking, cust),
+        extra={"document": {"kind": "invoice", "invoice_id": inv.id, "booking_id": booking.id}})

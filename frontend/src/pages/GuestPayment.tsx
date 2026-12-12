@@ -27,6 +27,7 @@ function loadRazorpay(): Promise<void> {
 }
 
 export function PayPanel({ reference, token, total, advance }: { reference: string; token: string; total: number; advance: number }) {
+  const brand = useBranding()
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const payWith = async (option: 'ADVANCE' | 'FULL') => {
@@ -43,7 +44,7 @@ export function PayPanel({ reference, token, total, advance }: { reference: stri
       }
       await loadRazorpay()
       new window.Razorpay!({
-        key: c.key_id, order_id: c.order_id, amount: c.amount, currency: c.currency, name: 'Lakshmi Resort',
+        key: c.key_id, order_id: c.order_id, amount: c.amount, currency: c.currency, name: brand?.property_name ?? 'Booking',
         description: c.description, prefill: c.prefill,
         handler: async (resp: Record<string, string>) => {
           await api('/api/payments/razorpay/verify', { method: 'POST', headers: { 'X-Guest-Token': token }, body: JSON.stringify(resp) })
@@ -76,6 +77,7 @@ export function PayPanel({ reference, token, total, advance }: { reference: stri
 type Status = {
   reference: string; status: string; payment_state?: string; check_in: string; check_out: string
   rooms?: { name: string }[]
+  whole_resort?: boolean
   price?: { total: number }
   payment_detail?: {
     state: string; amount_paid: number; amount_due: number; next_due_at: string | null
@@ -142,7 +144,7 @@ export function BookingStatusView({ reference }: { reference: string }) {
       {s.status === 'EXPIRED' && !refunded && <div className="banner warn" data-testid="status-expired">This hold has expired and the dates were released.</div>}
       {refunded && <div className="banner warn" data-testid="status-late-refund">Your payment arrived after the hold had ended and the dates were booked by someone else. The full amount of {inr(refunded.amount)} {refunded.status === 'SUCCESS' ? 'has been refunded to your original payment method' : 'is being refunded'}.</div>}
       <div className="cards">
-        <div className="card"><div className="k">Stay</div><div className="v" style={{ fontSize: '1rem' }}>{s.rooms?.map((r) => r.name).join(' + ')} · {fmtDate(s.check_in)} → {fmtDate(s.check_out)}</div></div>
+        <div className="card"><div className="k">Stay</div><div className="v" style={{ fontSize: '1rem' }}>{s.whole_resort === false ? s.rooms?.map((r) => r.name).join(' + ') : 'Whole villa'} · {fmtDate(s.check_in)} → {fmtDate(s.check_out)}</div></div>
         <div className="card"><div className="k">Payment</div><div className="v" data-testid="status-payment-state">{STATE_TEXT[s.payment_state ?? ''] ?? s.payment_state}</div></div>
         {pd && <div className="card"><div className="k">Paid</div><div className="v" data-testid="status-paid">{inr(pd.amount_paid)}</div></div>}
         {pd && <div className="card"><div className="k">Still due</div><div className="v" data-testid="status-due">{inr(pd.amount_due)}</div>{pd.next_due_at && <small>by {fmtDateTime(pd.next_due_at)}</small>}</div>}

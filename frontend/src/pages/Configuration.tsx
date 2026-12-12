@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, send } from '../api'
 import { ErrorPanel, Page, useApi } from '../ui'
+import RoomsVilla from './RoomsVilla'
 import { applyBrand, contrastWithWhite, DEFAULT_BRAND, hexToRgb, rememberBrand, rgbToHex, type Rgb } from '../theme'
 
 type Kind = 'int' | 'money' | 'time' | 'bool' | 'select' | 'text'
@@ -14,7 +15,7 @@ const SECTIONS: { title: string; fields: F[] }[] = [
       { key: 'max_adults', label: 'Maximum adults', kind: 'int' },
       { key: 'max_children', label: 'Maximum children', kind: 'int' },
       { key: 'min_total_guests', label: 'Minimum total guests', kind: 'int' },
-      { key: 'standard_guest_count', label: 'Whole-resort standard occupancy', kind: 'int', help: 'Guests included in the whole-resort rate. Empty = sum of the rooms (set per room under Rooms & pricing)' },
+      { key: 'standard_guest_count', label: 'Whole-resort standard occupancy', kind: 'int', help: 'Guests included in the whole-villa rent. Extra guests above this pay the extra-guest charge' },
       { key: 'child_max_age', label: 'Child maximum age (years)', kind: 'int', required: true, help: 'Age ≤ this is a child; older is an adult' },
     ],
   },
@@ -25,6 +26,18 @@ const SECTIONS: { title: string; fields: F[] }[] = [
       { key: 'check_out_time', label: 'Check-out time', kind: 'time', required: true },
       { key: 'hold_duration_minutes', label: 'Self-service hold (minutes)', kind: 'int', required: true },
       { key: 'max_active_holds_per_customer', label: 'Max active holds per customer', kind: 'int', required: true },
+    ],
+  },
+  {
+    title: 'Corporate package (day outing, whole villa)',
+    fields: [
+      { key: 'corporate_enabled', label: 'Offer the corporate package', kind: 'bool', help: 'Shown on the booking pages as "Corporate day outing". Needs every value below and a tax rule (Villa & pricing > Taxes; CORPORATE, or ALL)' },
+      { key: 'corporate_rate_per_person', label: 'Rate per person for the day, food included (₹)', kind: 'money', help: 'Agreed 8 Dec 2026: ₹1,800. Taxes are added on top' },
+      { key: 'corporate_min_persons', label: 'Minimum persons per day', kind: 'int' },
+      { key: 'corporate_max_persons', label: 'Maximum persons per day', kind: 'int' },
+      { key: 'corporate_check_in_time', label: 'Corporate check-in time', kind: 'time', help: 'Same day as check-out (no overnight stay)' },
+      { key: 'corporate_check_out_time', label: 'Corporate check-out time', kind: 'time' },
+      { key: 'corporate_alcohol_policy', label: 'Alcohol', kind: 'select', options: ['OUTSIDE_ALLOWED', 'NOT_PERMITTED'], help: 'OUTSIDE_ALLOWED = guests may bring their own; NOT_PERMITTED = no alcohol. Shown in the corporate terms ({{corporate_alcohol_rule}})' },
     ],
   },
   {
@@ -39,7 +52,8 @@ const SECTIONS: { title: string; fields: F[] }[] = [
   {
     title: 'Payments (A6)',
     fields: [
-      { key: 'advance_amount', label: 'Advance amount (₹, non-refundable)', kind: 'money', required: true },
+      { key: 'advance_type', label: 'Advance type', kind: 'select', options: ['FLAT', 'PERCENT'], required: true, help: 'FLAT = a fixed ₹ amount; PERCENT = a share of the total payable' },
+      { key: 'advance_amount', label: 'Advance value (₹ if flat, % if percent; non-refundable)', kind: 'money', required: true, help: 'e.g. 1000 with FLAT, or 50 with PERCENT for half the total' },
       { key: 'payment_link_validity_minutes', label: 'Payment link validity (minutes)', kind: 'int', help: 'Allowed 15 – 1440 (1 day)' },
       { key: 'balance_deadline_type', label: 'Balance due', kind: 'select', options: ['HOURS_BEFORE_CHECKIN', 'DAYS_BEFORE_CHECKIN', 'AT_CHECK_OUT', 'IMMEDIATE'], help: 'Decided (item 3): before check-in or at check-out; unpaid = pending bill' },
       { key: 'balance_deadline_value', label: 'Hours / days before check-in', kind: 'int' },
@@ -71,8 +85,9 @@ const SECTIONS: { title: string; fields: F[] }[] = [
   {
     title: 'Front desk (D-20, D-21, D-22, D-23)',
     fields: [
-      { key: 'early_checkin_charge', label: 'Early check-in charge (₹)', kind: 'money', help: 'Empty = not offered; only when the room is free the night before' },
-      { key: 'late_checkout_charge', label: 'Late check-out charge (₹)', kind: 'money', help: 'Empty = not offered; only when the room is free the night after' },
+      { key: 'early_checkin_charge', label: 'Early check-in charge (₹)', kind: 'money', help: 'Empty = not offered; only when the villa is free the night before' },
+      { key: 'late_checkout_charge', label: 'Late check-out charge (₹)', kind: 'money', help: 'Empty = not offered; only when the villa is free the night after' },
+      { key: 'gst_enabled', label: 'Charge GST', kind: 'bool', help: 'Off = no GST on new quotes and bookings (stay, extra guests, meals, corporate package, service charges); their invoices are plain invoices without GSTIN. Bookings already made keep their GST. The tax rules under Villa & pricing stay for when GST is switched on again' },
       { key: 'service_charges_taxable', label: 'Charge GST on service charges', kind: 'bool', help: 'Date-change fee, early/late charges; uses tax rules for SERVICE' },
       { key: 'security_deposit_amount', label: 'Security deposit (₹)', kind: 'money', help: 'Empty = no deposit' },
       { key: 'id_copy_retention_days', label: 'Keep ID copies for (days)', kind: 'int', help: 'Empty = ID copies are not stored' },
@@ -82,7 +97,7 @@ const SECTIONS: { title: string; fields: F[] }[] = [
   {
     title: 'Privacy and discounts (D-38, D-34)',
     fields: [
-      { key: 'personal_data_retention_years', label: 'Keep personal data for (years)', kind: 'int', help: 'Decided (D-38): years and months, e.g. 1 year 5 months. Empty = not set (nothing anonymised)' },
+      { key: 'personal_data_retention_years', label: 'Keep personal data for (years)', kind: 'int', help: 'Guest records are kept (8 Dec 2026): nothing is anonymised automatically. Used only when you press Run now under Privacy requests' },
       { key: 'personal_data_retention_months', label: '… and months (0 – 11)', kind: 'int' },
       { key: 'manual_discount_max_percent', label: 'Staff manual discount: maximum %', kind: 'money', help: 'Decided (D-34): set by the admin. Empty = staff cannot give manual discounts' },
     ],
@@ -235,8 +250,10 @@ export default function Configuration() {
         </div>
       </div>
 
+      <RoomsVilla />
       <BrandColour />
       <PropertyDetails />
+      <AccountCategories />
       <div className="panel">
         <h2>Effective-dated versions</h2>
         <table data-testid="config-versions">
@@ -269,9 +286,85 @@ export default function Configuration() {
   )
 }
 
+type Cat = { id: number; kind: string; code: string; label: string; in_profit: boolean; needs_note: boolean
+  is_active: boolean; used: number }
+
+/** 11 Dec 2026: the heads of expense and of other income used in Accounts and Expenses. A head can be added or
+ *  deleted; one that already has entries is removed from the lists but kept for those entries (adding the same
+ *  name again brings it back). */
+function AccountCategories() {
+  const { data, reload } = useApi<{ expense: Cat[]; income: Cat[] }>('/api/admin/configuration/account-categories')
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  if (!data) return null
+  const call = async (f: () => Promise<{ message?: string; label?: string }>, ok: (r: { message?: string; label?: string }) => string) => {
+    setMsg(null)
+    try { const r = await f(); setMsg({ ok: true, text: ok(r) }); reload() }
+    catch (e) { setMsg({ ok: false, text: (e as ApiError).message }) }
+  }
+  const remove = (c: Cat) => {
+    if (!window.confirm(c.used ? `Remove ${c.label}? Its ${c.used} entries keep it; it will not be offered for new entries.` : `Delete ${c.label}?`)) return
+    call(() => send('DELETE', `/api/admin/configuration/account-categories/${c.id}`, undefined), (r) => r.message ?? 'Removed.')
+  }
+  const add = (body: { kind: string; label: string; in_profit: boolean; needs_note: boolean }) =>
+    call(() => send('POST', '/api/admin/configuration/account-categories', body), (r) => `${r.label} added.`)
+  return (
+    <div className="panel" data-testid="account-categories">
+      <h3>Account categories</h3>
+      <p className="subtitle">The heads for expenses and for other income, used in Accounts and Expenses. Money from guests' bookings is counted automatically and needs no head.</p>
+      {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="cat-message">{msg.text}</div>}
+      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', alignItems: 'start' }}>
+        <CatList kind="EXPENSE" title="Expense heads" rows={data.expense} onAdd={add} onRemove={remove} />
+        <CatList kind="INCOME" title="Other income heads" rows={data.income} onAdd={add} onRemove={remove} />
+      </div>
+    </div>
+  )
+}
+
+function CatList({ kind, title, rows, onAdd, onRemove }: { kind: string; title: string; rows: Cat[]
+  onAdd: (b: { kind: string; label: string; in_profit: boolean; needs_note: boolean }) => void; onRemove: (c: Cat) => void }) {
+  const [label, setLabel] = useState('')
+  const [notInProfit, setNotInProfit] = useState(false)
+  const [needsNote, setNeedsNote] = useState(false)
+  const k = kind.toLowerCase()
+  const active = rows.filter((c) => c.is_active)
+  return (
+    <div data-testid={`cat-${k}`}>
+      <h4>{title}</h4>
+      <table className="compact">
+        <thead><tr><th>Head</th><th>Entries</th><th /></tr></thead>
+        <tbody>
+          {active.map((c) => (
+            <tr key={c.id} data-testid={`cat-${k}-${c.code}`}>
+              <td>{c.label}{!c.in_profit && <small> (not in profit)</small>}{c.needs_note && <small> · note needed</small>}</td>
+              <td>{c.used}</td>
+              <td><button className="secondary" data-testid={`cat-del-${k}-${c.code}`} disabled={active.length <= 1} onClick={() => onRemove(c)}>Delete</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rows.some((c) => !c.is_active) && (
+        <small className="subtitle">Removed, kept for old entries: {rows.filter((c) => !c.is_active).map((c) => c.label).join(', ')}. Add the same name to bring one back.</small>
+      )}
+      <div className="row" style={{ marginTop: 8, alignItems: 'flex-end' }}>
+        <label className="field" style={{ flex: 1 }}><span className="lbl">New head</span>
+          <input data-testid={`cat-new-${k}`} maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)}
+            placeholder={kind === 'EXPENSE' ? 'e.g. Diesel, Internet' : 'e.g. Hall rent, Coconut sale'} /></label>
+        <button data-testid={`cat-add-${k}`} disabled={!label.trim()} onClick={() => {
+          onAdd({ kind, label: label.trim(), in_profit: !notInProfit, needs_note: needsNote })
+          setLabel(''); setNotInProfit(false); setNeedsNote(false)
+        }}>Add</button>
+      </div>
+      <div className="row" style={{ marginTop: 6, gap: 16 }}>
+        {kind === 'EXPENSE' && <label className="row"><input type="checkbox" data-testid={`cat-capital-${k}`} checked={notInProfit} onChange={(e) => setNotInProfit(e.target.checked)} /> Not counted in profit (asset purchase)</label>}
+        <label className="row"><input type="checkbox" data-testid={`cat-note-${k}`} checked={needsNote} onChange={(e) => setNeedsNote(e.target.checked)} /> Needs a note</label>
+      </div>
+    </div>
+  )
+}
+
 type Upi = { upi_id: string; label: string | null }
 type ResortMaster = { name: string; timezone: string; legal_name: string | null; gstin: string | null; billing_address: string | null
-  state_name: string | null; invoice_prefix: string; upi_ids: Upi[]; property_type: string }
+  state_name: string | null; invoice_prefix: string; upi_ids: Upi[]; property_type: string; payment_check_mobile: string | null }
 const MAX_UPI = 9
 
 /** CR-3 (1 Dec 2026): property name, address, GST and up to 9 UPI IDs. D-27: GST details print on tax invoices;
@@ -300,6 +393,7 @@ function PropertyDetails() {
         {field('gstin', 'GSTIN', '15 characters, e.g. 33ABCDE1234F1Z5')}
         {field('state_name', 'State')}
         {field('invoice_prefix', 'Invoice number prefix', 'Up to 4 letters/digits, e.g. LR → LR/26-27/000001')}
+        {field('payment_check_mobile', 'Payment check WhatsApp number', 'The resort\'s own mobile (not the WhatsApp Business number). When a guest pays the UPI QR code and sends the screenshot, this number is asked "Payment received? Yes / No"; Yes confirms the booking. Leave empty to verify only on the Offline payments page.')}
       </div>
       <h3 style={{ marginTop: 18 }}>UPI IDs <small>({f.upi_ids.length} of {MAX_UPI})</small></h3>
       <table className="compact" data-testid="upi-table">
@@ -324,7 +418,7 @@ function PropertyDetails() {
       <button style={{ marginTop: 14 }} data-testid="biz-save" onClick={async () => {
         setMsg(null)
         try {
-          await send('PUT', '/api/admin/resort', { ...f, upi_ids: f.upi_ids.filter((u) => u.upi_id) })
+          await send('PUT', '/api/admin/resort', { ...f, upi_ids: f.upi_ids.filter((u) => u.upi_id), payment_check_mobile: f.payment_check_mobile ?? '' })
           setMsg({ ok: true, text: 'Property details saved.' }); reload()
         } catch (e) { setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` }) }
       }}>Save property details</button>

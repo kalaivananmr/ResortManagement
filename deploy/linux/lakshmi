@@ -1,0 +1,651 @@
+#!/usr/bin/env bash
+# Lakshmi Resort - management tool for a Linux server (Ubuntu with Docker Engine).
+# Linux counterpart of the Windows .cmd files in the deploy folder. Run "sudo lakshmi help" for the list of commands.
+#
+#   Program folder : /opt/lakshmi-resort            (replaced by a new release; nothing of value is kept in it)
+#   Settings       : /etc/lakshmi-resort/production.env   (SECRET; keep a copy in a safe place)
+#   Google Drive   : /etc/lakshmi-resort/rclone/rclone.conf (SECRET; written by "lakshmi drive-setup")
+#   Backups        : BACKUP_DIR from the settings file (default /var/backups/lakshmi-resort)
+#
+# Keep this file ASCII only.
+set -euo pipefail
+
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+DEPLOY_DIR=$(dirname "$(dirname "$SELF")")
+COMPOSE_FILE="$DEPLOY_DIR/docker-compose.yml"
+CONFIG_DIR=${LAKSHMI_CONFIG_DIR:-/etc/lakshmi-resort}       # override only to test a second copy
+ENV_FILE="$CONFIG_DIR/production.env"
+RCLONE_DIR="$CONFIG_DIR/rclone"
+PROJECT=${LAKSHMI_PROJECT:-lakshmi-resort-prod}
+RCLONE_IMAGE=rclone/rclone:1.68
+DRIVE_FOLDER=LakshmiResort-Backups                          # folder created in the Google Drive
+CRON_FILE=/etc/cron.d/lakshmi-resort
+
+# ---------------------------------------------------------------- output and questions
+if [ -t 1 ]; then C=$'\e[36m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else C=; G=; Y=; R=; N=; fi
+step() { printf '\n%s==> %s%s\n' "$C" "$*" "$N"; }
+ok()   { printf '    %sOK%s  %s\n' "$G" "$N" "$*"; }
+warn() { printf '    %s!!%s  %s\n' "$Y" "$N" "$*" >&2; }
+fail() { printf '    %sXX%s  %s\n' "$R" "$N" "$*" >&2; }
+die()  { fail "$*"; exit 1; }
+
+ask() {   # ask "Question" "default" -> answer on stdout
+    local a; read -r -p "    $1${2:+ [$2]}: " a || die "No answer (input closed). Run the command again in a terminal."
+    a=$(printf '%s' "$a" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'); printf '%s' "${a:-$2}"
+}
+ask_yes() {   # ask_yes "Question" y|n
+    local a d=${2:-y}
+    while :; do
+        read -r -p "    $1 ($([ "$d" = y ] && echo Y/n || echo y/N)): " a || die "No answer (input closed)."
+        case "${a:-$d}" in [Yy]|[Yy][Ee][Ss]) return 0;; [Nn]|[Nn][Oo]) return 1;; esac
+    done
+}
+ask_secret() {   # ask_secret "Question" -> answer on stdout, not echoed
+    local a; read -r -s -p "    $1: " a || die "No answer (input closed)."; echo >&2; printf '%s' "$a"
+}
+
+need_root() { [ "$(id -u)" -eq 0 ] || exec sudo -E "$SELF" "$@"; }
+
+# ---------------------------------------------------------------- settings
+cfg() {   # cfg NAME [default] -> value from production.env
+    [ -f "$ENV_FILE" ] || die "Settings file not found: $ENV_FILE. Run 'sudo lakshmi install' first."
+    local v; v=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=//p" "$ENV_FILE" | tail -1 | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    printf '%s' "${v:-${2:-}}"
+}
+DEFAULT_BACKUP_DIR=${LAKSHMI_DEFAULT_BACKUP_DIR:-/var/backups/lakshmi-resort}
+backup_dir() { cfg BACKUP_DIR "$DEFAULT_BACKUP_DIR"; }
+secret()  { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+fernet()  { head -c 32 /dev/urandom | base64 | tr '+/' '-_'; }
+temp_password() {   # 10+ characters, upper case, digit, special character (sign-in password policy)
+    printf 'Lr-%s7' "$(tr -dc 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789' </dev/urandom | head -c 10)"
+}
+squote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# ---------------------------------------------------------------- docker
+assert_docker() {
+    command -v docker >/dev/null || die "Docker is not installed. Install Docker Engine first (Deployment Guide, Linux section)."
+    docker info >/dev/null 2>&1 && return
+    systemctl start docker 2>/dev/null || true
+    for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && return; sleep 2; done
+    die "Docker is not running. Try: sudo systemctl start docker"
+}
+compose()    { docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@" </dev/null; }
+compose_in() { docker compose -p "$PROJECT" -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }   # reads standard input
+in_container() {   # in_container SERVICE SHELL  (script on stdin)
+    compose_in exec -T "$1" "$2" -s
+}
+health() {   # health SERVICE -> "running healthy", "running", "exited", "not created"
+    local id; id=$(compose ps -q "$1" 2>/dev/null || true)
+    [ -n "$id" ] || { echo "not created"; return; }
+    docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>/dev/null | sed 's/ *$//'
+}
+api_ready() {
+    compose exec -T api python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8010/api/ping', timeout=5).status == 200 else 1)" >/dev/null 2>&1
+}
+wait_ready() {   # wait_ready MINUTES
+    local end=$(( $(date +%s) + ${1:-15} * 60 )) kc=no api=no
+    while [ "$(date +%s)" -lt "$end" ]; do
+        [ $kc = yes ] || { [ "$(health keycloak)" = "running healthy" ] && kc=yes; } || true
+        [ $api = yes ] || { api_ready && api=yes; } || true
+        [ $kc = yes ] && [ $api = yes ] && return 0
+        echo "    ... still starting (sign-in service ready: $kc, booking service ready: $api)"
+        sleep 10
+    done
+    return 1
+}
+psql_resort() { compose_in exec -T db psql -q -v ON_ERROR_STOP=1 -U resort_migrator -d resort "$@"; }
+
+# ---------------------------------------------------------------- sign-in service (Keycloak admin CLI)
+kcadm_script() {   # kcadm_script BODY -> runs BODY in the keycloak container after logging in as kcadmin
+    local pw; pw=$(squote "$(cfg KC_ADMIN_PASSWORD)")
+    { cat <<EOF
+set -e
+K=/opt/keycloak/bin/kcadm.sh
+C="--config /tmp/kcadm-\$\$.config"
+trap 'rm -f /tmp/kcadm-\$\$.config' EXIT
+\$K config credentials \$C --server http://localhost:8080/auth --realm master --user kcadmin --password $pw >/dev/null
+EOF
+      printf '%s\n' "$1"; } | in_container keycloak bash 2>&1
+}
+
+cmd_sync_signin() {
+    # Keycloak reads the realm file only on its first start: when SITE_URL changes, the sign-in addresses must follow.
+    local url out; url=$(cfg SITE_URL)
+    out=$(kcadm_script "ID=\$(\$K get clients \$C -r lakshmi-resort -q clientId=resort-web --fields id --format csv --noquotes)
+\$K update clients/\$ID \$C -r lakshmi-resort -s 'redirectUris=[\"$url/*\"]' -s 'webOrigins=[\"$url\"]' -s 'rootUrl=$url' -s 'attributes.\"post.logout.redirect.uris\"=$url/*'
+echo SYNCED") || true
+    if printf '%s' "$out" | grep -q SYNCED; then ok "Sign-in address set to $url"; else warn "Could not update the sign-in address: $out"; fi
+}
+
+ensure_admin_api_secret() {   # returns 0 when a new secret was added to the settings file
+    [ -n "$(cfg KEYCLOAK_ADMIN_API_SECRET)" ] && return 1
+    {
+        echo
+        echo "# Staff accounts from the User access page (booking service -> sign-in service)"
+        echo "KEYCLOAK_ADMIN_API_SECRET=$(secret 32)"
+    } >>"$ENV_FILE"
+    return 0
+}
+
+sync_admin_api() {
+    # The booking service creates staff accounts through its own client "resort-admin-api", which may only
+    # manage the users of this realm. Created here (not in the realm file) so its secret is never a placeholder.
+    local out sec; sec=$(squote "$(cfg KEYCLOAK_ADMIN_API_SECRET)")
+    out=$(kcadm_script "ID=\$(\$K get clients \$C -r lakshmi-resort -q clientId=resort-admin-api --fields id --format csv --noquotes)
+if [ -z \"\$ID\" ]; then
+  \$K create clients \$C -r lakshmi-resort -s clientId=resort-admin-api -s 'name=Booking service: staff accounts' -s enabled=true -s publicClient=false -s serviceAccountsEnabled=true -s standardFlowEnabled=false -s directAccessGrantsEnabled=false -s secret=$sec >/dev/null
+else
+  \$K update clients/\$ID \$C -r lakshmi-resort -s enabled=true -s secret=$sec
+fi
+\$K add-roles \$C -r lakshmi-resort --uusername service-account-resort-admin-api --cclientid realm-management --rolename manage-users --rolename view-users --rolename query-users --rolename view-realm
+echo ADMIN-API-READY") || true
+    if printf '%s' "$out" | grep -q ADMIN-API-READY; then ok "Staff accounts can be added from the User access page"
+    else warn "The User access page cannot add staff accounts yet: $out"; fi
+}
+
+new_staff_user() {   # new_staff_user USERNAME FIRST LAST EMAIL ROLE -> prints the temporary password
+    local u pw out email_arg=
+    u=$(squote "$1"); pw=$(temp_password)
+    [ -n "$4" ] && email_arg="-s email=$(squote "$4") -s emailVerified=true"
+    out=$(kcadm_script "\$K create users \$C -r lakshmi-resort -s username=$u -s enabled=true -s firstName=$(squote "$2") -s lastName=$(squote "$3") $email_arg -s 'requiredActions=[\"UPDATE_PASSWORD\",\"CONFIGURE_TOTP\"]'
+\$K set-password \$C -r lakshmi-resort --username $u --new-password $(squote "$pw") --temporary
+\$K add-roles \$C -r lakshmi-resort --uusername $u --rolename $5
+echo CREATED") || true
+    if ! printf '%s' "$out" | grep -q CREATED; then
+        printf '%s' "$out" | grep -qi exists && die "A user called '$1' already exists."
+        die "Could not create the user: $out"
+    fi
+    printf '%s' "$pw"
+}
+
+# ---------------------------------------------------------------- commands
+cmd_install() {
+    step "Lakshmi Resort - installation (safe to run again: existing settings are kept)"
+    assert_docker; ok "Docker is running"
+    if [ -f "$ENV_FILE" ]; then
+        ok "Existing settings found in $ENV_FILE (kept)"
+    else
+        mkdir -p "$CONFIG_DIR"; chmod 700 "$CONFIG_DIR"
+        local ip address tls email gw=simulator sim=true kid= ksec= whsec= bdir
+        ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'); ip=${ip:-$(hostname -I | awk '{print $1}')}
+        echo "    Will guests book from the internet? Answer y only if a domain name points to this office and"
+        echo "    ports 80 and 443 are forwarded to this server. Answer n for office network only."
+        if ask_yes "Internet access" n; then
+            address=$(ask "Domain name (without https://)" "")
+            email=$(ask "E-mail address for certificate notices" ""); tls=$email
+        else
+            echo "    This server's address appears to be $ip. It must not change (fixed address in netplan or the router)."
+            address=$(ask "Address staff will type to reach this server" "$ip"); tls=internal
+        fi
+        echo "    Online payments: without LIVE Razorpay keys the system runs in PILOT mode (no money moves)."
+        if ask_yes "Enter Razorpay keys now" n; then
+            kid=$(ask "Razorpay Key Id (rzp_live_...)" ""); ksec=$(ask "Razorpay Key Secret" ""); whsec=$(ask "Razorpay Webhook Secret" "")
+            if [ -n "$kid" ] && [ -n "$ksec" ] && [ -n "$whsec" ]; then gw=razorpay; sim=false; else warn "Some keys were empty: PILOT mode."; fi
+        fi
+        bdir=$(ask "Folder for the daily backup copies" /var/backups/lakshmi-resort)
+        umask 077
+        cat >"$ENV_FILE" <<EOF
+# Lakshmi Resort - production settings. KEEP THIS FILE SECRET AND KEEP A COPY IN A SAFE PLACE.
+# Without it the database and the copies of guests' ID documents cannot be opened after a restore.
+# Created $(date '+%Y-%m-%d %H:%M') on $(hostname)
+
+SITE_ADDRESS=$address
+SITE_URL=https://$address
+TLS_MODE=$tls
+
+MIGRATOR_DB_PASSWORD=$(secret 24)
+RUNTIME_DB_PASSWORD=$(secret 24)
+KEYCLOAK_DB_PASSWORD=$(secret 24)
+KC_ADMIN_PASSWORD=$(secret 16)
+GUEST_TOKEN_SECRET=$(secret 32)
+OTP_HMAC_SECRET=$(secret 32)
+ID_COPY_KEY=$(fernet)
+
+PAYMENT_GATEWAY=$gw
+ALLOW_SIMULATORS=$sim
+RAZORPAY_KEY_ID=$kid
+RAZORPAY_KEY_SECRET=$ksec
+RAZORPAY_WEBHOOK_SECRET=$whsec
+
+WHATSAPP_PROVIDER=dummy
+WHATSAPP_API_VERSION=v21.0
+WHATSAPP_PHONE_NUMBER_ID=
+WHATSAPP_ACCESS_TOKEN=
+WHATSAPP_APP_SECRET=
+WHATSAPP_VERIFY_TOKEN=
+# Booking form in WhatsApp: the business account id, and the id printed by
+# docker compose exec api python -m app.whatsapp_flow publish
+WHATSAPP_BUSINESS_ACCOUNT_ID=
+WHATSAPP_BOOKING_FLOW_ID=
+
+SMS_PROVIDER=dummy
+EMAIL_PROVIDER=dummy
+
+BACKUP_DIR=$bdir
+BACKUP_KEEP_DAYS=30
+EOF
+        chmod 600 "$ENV_FILE"; ok "Settings saved to $ENV_FILE"
+    fi
+    ensure_admin_api_secret || true
+    step "Building and starting the system (the first time takes 5 to 15 minutes)"
+    compose up -d --build
+    wait_ready 15 || die "Not ready after 15 minutes. Run 'sudo lakshmi collect-logs' and send the file to support."
+    ok "Sign-in service and booking service are ready"
+    cmd_sync_signin; sync_admin_api
+    local n; n=$(compose exec -T db psql -tA -U resort_migrator -d keycloak -c "SELECT count(*) FROM user_entity u JOIN realm r ON r.id = u.realm_id WHERE r.name = 'lakshmi-resort'" 2>/dev/null | tr -d '[:space:]')
+    if [ "${n:-0}" -gt 0 ] 2>/dev/null; then ok "Staff accounts already exist (add more with 'sudo lakshmi add-staff')"
+    elif ls -d "$(backup_dir)"/from-drive-* >/dev/null 2>&1; then ok "A copy from Google Drive is waiting: the restore brings back the staff accounts"
+    else step "First administrator account"; add_staff ADMIN; fi
+    [ "$(cfg TLS_MODE)" = internal ] && cmd_export_certificate
+    cmd_install_cron
+    step "Installed"
+    echo "    Staff portal and guest booking : $(cfg SITE_URL)"
+    echo "    Settings file (secret)         : $ENV_FILE"
+    echo "    Backups                        : $(backup_dir)"
+    [ "$(cfg PAYMENT_GATEWAY)" = razorpay ] || warn "PILOT mode: online payments are practice only."
+    [ -f "$RCLONE_DIR/rclone.conf" ] || warn "No off-site copy yet: run 'sudo lakshmi drive-setup' to copy backups to Google Drive."
+}
+
+cmd_start() {
+    assert_docker; step "Starting Lakshmi Resort"; ensure_admin_api_secret || true; compose up -d
+    if wait_ready 10; then cmd_sync_signin; sync_admin_api; ok "Ready: $(cfg SITE_URL)"; else fail "Not ready after 10 minutes. Run 'sudo lakshmi status'."; exit 1; fi
+}
+cmd_stop() { assert_docker; step "Stopping Lakshmi Resort"; compose stop; ok "Stopped (start again with 'sudo lakshmi start')"; }
+
+cmd_status() {
+    step "Lakshmi Resort status  ($(cfg SITE_URL))"
+    docker info >/dev/null 2>&1 || die "Docker is not running. Try 'sudo lakshmi start'."
+    local all=0 s h label
+    for s in proxy:"Front door (HTTPS)" web:"Web pages" api:"Booking service" keycloak:"Sign-in service" db:"Database"; do
+        label=${s#*:}; s=${s%%:*}; h=$(health "$s")
+        if [ "$h" = running ] || [ "$h" = "running healthy" ]; then
+            if [ "$s" = api ] && ! api_ready; then fail "$(printf '%-22s' "$label") running, not answering yet"; all=1; continue; fi
+            ok "$(printf '%-22s' "$label") $h"
+        else fail "$(printf '%-22s' "$label") $h"; all=1; fi
+    done
+    echo
+    if [ "$(cfg PAYMENT_GATEWAY)" = razorpay ]; then echo "    Payments: LIVE (Razorpay)"; else echo "    Payments: PILOT mode, practice payments, no money moves"; fi
+    local last; last=$(ls -1t "$(backup_dir)"/resort-*.dump 2>/dev/null | head -1 || true)
+    if [ -n "$last" ]; then echo "    Last backup copy : $(basename "$last")  ($(date -r "$last" '+%Y-%m-%d %H:%M'))"; else warn "No backup copy yet. Run 'sudo lakshmi backup'."; fi
+    if [ -f "$(backup_dir)/offsite-last.txt" ]; then echo "    Google Drive copy: $(cat "$(backup_dir)/offsite-last.txt")"
+    elif [ -f "$RCLONE_DIR/rclone.conf" ]; then warn "Google Drive is set up but no copy has been sent yet."
+    else warn "No off-site copy: run 'sudo lakshmi drive-setup'."; fi
+    grep -qs lakshmi "$CRON_FILE" && echo "    Nightly backup   : scheduled at 02:00" || warn "Nightly backup not scheduled: run 'sudo lakshmi install-cron'."
+    echo
+    [ $all -eq 0 ] && ok "Everything is running." || warn "Something is not running. Try 'sudo lakshmi start'; if it stays red, run 'sudo lakshmi collect-logs'."
+}
+
+add_staff() {   # add_staff [ROLE]
+    local role=${1:-} c un fn ln em pw
+    if [ -z "$role" ]; then
+        echo "    Roles: 1 = Reservations   2 = Front desk   3 = Accounts   4 = Administrator"
+        while :; do c=$(ask "Role number" 2); case $c in 1) role=RESERVATIONS;; 2) role=FRONT_DESK;; 3) role=ACCOUNTS;; 4) role=ADMIN;; *) continue;; esac; break; done
+    fi
+    un=; while ! [[ "$un" =~ ^[A-Za-z0-9._-]{3,40}$ ]]; do un=$(ask "User name (letters, digits, dot, dash; no spaces)" ""); done
+    fn=$(ask "First name" ""); ln=$(ask "Last name" ""); em=$(ask "E-mail (optional)" "")
+    pw=$(new_staff_user "$un" "$fn" "$ln" "$em" "$role")
+    ok "Created '$un' with role $role"
+    echo; printf '    %sTEMPORARY PASSWORD:  %s%s\n' "$Y" "$pw" "$N"
+    echo "    Give it to the staff member in person. At the first sign-in they choose a new password and"
+    echo "    scan a QR code with an authenticator app (Google or Microsoft Authenticator) on their phone."
+}
+cmd_add_staff() { assert_docker; step "Add a staff member"; add_staff; }
+
+# ---------------------------------------------------------------- backup
+copy_out() {   # copy_out FILE DIR: copy a dump out of the database container, quietly unless it fails
+    local o; o=$(compose cp "db:/backups/dumps/$1" "$2/$1" 2>&1) || { fail "$o"; return 1; }
+}
+cmd_backup() {
+    assert_docker
+    local dir ts stamp start end okv=true offsite=none size keep msg=
+    dir=$(backup_dir); mkdir -p "$dir/settings"; chmod 700 "$dir"
+    ts=$(date -u +%Y%m%dT%H%M%SZ); stamp=$(date +%Y%m%d-%H%M); start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    step "Backup $stamp"
+    # 1. Base backup in the database's backup volume (with the WAL archive: point-in-time restore, restore test).
+    # 2. Complete copies (dumps) of both databases, copied to BACKUP_DIR with the settings file.
+    local dbout
+    dbout=$(in_container db sh 2>&1 <<EOF
+set -e
+pg_basebackup -U resort_migrator -D /backups/base/$ts -Fp -Xs -c fast
+echo $ts > /backups/base/LATEST
+ls -1d /backups/base/2* | sort | head -n -7 | xargs -r rm -rf
+OLDEST=\$(ls -1d /backups/base/2* | sort | head -1)
+SEG=\$(sed -n 's/^START WAL LOCATION: .* (file \([0-9A-F]*\))/\1/p' \$OLDEST/backup_label)
+[ -n "\$SEG" ] && pg_archivecleanup /backups/wal \$SEG || true
+mkdir -p /backups/dumps
+pg_dump -U resort_migrator -d resort -Fc -f /backups/dumps/resort-$stamp.dump
+pg_dump -U resort_migrator -d keycloak -Fc -f /backups/dumps/keycloak-$stamp.dump
+ls -1t /backups/dumps/resort-*.dump | tail -n +3 | xargs -r rm -f
+ls -1t /backups/dumps/keycloak-*.dump | tail -n +3 | xargs -r rm -f
+echo BACKUP-DONE
+EOF
+) || true
+    if ! printf '%s' "$dbout" | grep -q BACKUP-DONE; then
+        okv=false; msg="Backup inside the database container failed: $(printf '%s' "$dbout" | tail -5)"
+    elif ! { copy_out "resort-$stamp.dump" "$dir" && copy_out "keycloak-$stamp.dump" "$dir" && cp "$ENV_FILE" "$dir/settings/production.env"; }; then
+        okv=false; msg="Copying the backup to $dir failed (disk full?)"
+    else
+        ok "Base backup and database copies made"
+        chmod 600 "$dir"/*.dump "$dir/settings/production.env"
+        size=$(du -h "$dir/resort-$stamp.dump" | cut -f1)
+        ok "Copied to $dir (booking database $size)"
+        keep=$(cfg BACKUP_KEEP_DAYS 30)
+        find "$dir" -maxdepth 1 -name '*.dump' -mtime +"$keep" -delete
+        ok "Copies older than $keep days removed"
+        if [ -f "$RCLONE_DIR/rclone.conf" ] && [ -z "${NO_OFFSITE:-}" ]; then
+            if drive_upload "$dir" "$stamp" "$keep"; then offsite=ok
+            else offsite=failed; okv=false; msg="Google Drive copy failed"; fi
+        fi
+    fi
+    end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    psql_resort >/dev/null <<SQL || warn "Result not recorded on System health"
+INSERT INTO resort_app.backup_runs (kind, started_at, finished_at, succeeded, details)
+VALUES ('BASE_BACKUP', '$start', '$end', $okv, '{"label": "$ts", "dump": "resort-$stamp.dump", "copied_to": "$dir", "google_drive": "$offsite"}');
+SQL
+    if [ $okv = true ]; then ok "Backup finished"; else fail "BACKUP FAILED: $msg"; exit 1; fi
+}
+
+# ---------------------------------------------------------------- Google Drive (rclone, encrypted)
+rclone_run() {   # rclone_run [docker run options --] rclone arguments
+    local opts=()
+    [ -n "${LAKSHMI_DRIVE_TEST_DIR:-}" ] && opts+=(-v "$LAKSHMI_DRIVE_TEST_DIR:/drive")   # testing without Google
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do opts+=("$1"); shift; done
+    [ "${1:-}" = -- ] && shift
+    docker run --rm --network host -v "$RCLONE_DIR:/config/rclone" "${opts[@]}" "$RCLONE_IMAGE" "$@"
+}
+
+drive_upload() {   # drive_upload DIR STAMP KEEP_DAYS
+    local dir=$1 stamp=$2 keep=$3 out
+    step "Sending an encrypted copy to Google Drive"
+    if ! out=$(rclone_run -v "$dir:/data:ro" -- copy /data "offsite:$stamp" \
+            --include "/resort-$stamp.dump" --include "/keycloak-$stamp.dump" --include "/settings/production.env" \
+            --retries 5 --low-level-retries 10 2>&1); then
+        fail "Upload failed: $(printf '%s' "$out" | tail -3)"; return 1
+    fi
+    rclone_run -- delete offsite: --min-age "${keep}d" >/dev/null 2>&1 || warn "Could not remove old Google Drive copies"
+    rclone_run -- rmdirs offsite: --leave-root >/dev/null 2>&1 || true
+    printf '%s  (folder %s/%s, encrypted)\n' "$(date '+%Y-%m-%d %H:%M')" "$DRIVE_FOLDER" "$stamp" >"$dir/offsite-last.txt"
+    ok "Copied to Google Drive, folder $DRIVE_FOLDER (encrypted; copies older than $keep days removed)"
+}
+
+cmd_drive_setup() {
+    assert_docker
+    step "Google Drive copy of the backups: one-time setup"
+    cat <<'EOF'
+    The nightly backup will also be sent to a Google Drive, ENCRYPTED on this server first: Google, and
+    anyone who opens the Drive, sees only unreadable file names and contents.
+
+    You need:
+      1. A Google account for the backups (best: a separate account owned by the resort, not a staff
+         member's personal one).
+      2. A RECOVERY PASSWORD that you choose now. Write it down and keep it in a safe place AWAY from
+         this server. Without it the Drive copies can never be opened - not even by support.
+      3. A computer with a web browser (for example the Windows host) to sign in to Google once:
+           - download rclone for Windows from https://rclone.org/downloads/ and unzip it
+           - in a Command Prompt in that folder run (one line):
+               rclone authorize "drive" "eyJzY29wZSI6ImRyaXZlLmZpbGUifQ"
+             (the code at the end limits rclone to the files it creates itself: it cannot see the
+             rest of the Drive)
+           - sign in to the backup Google account in the browser that opens and press Allow
+           - the Command Prompt then shows a long text between ---> and <---End paste. Copy it.
+EOF
+    echo
+    local token pass pass2 base_remote
+    if [ -n "${LAKSHMI_DRIVE_TEST_DIR:-}" ]; then
+        base_remote="type=local"; warn "TEST MODE: using the folder $LAKSHMI_DRIVE_TEST_DIR instead of Google Drive"
+    else
+        token=$(ask "Paste the text here (it starts with {\"access_token\")" "")
+        case "$token" in \{*access_token*refresh_token*\}) ;; *) die "That does not look like the text from 'rclone authorize'. Nothing was changed.";; esac
+    fi
+    while :; do
+        pass=$(ask_secret "Choose the RECOVERY PASSWORD (at least 12 characters)")
+        [ ${#pass} -ge 12 ] || { warn "Too short."; continue; }
+        pass2=$(ask_secret "Type it again")
+        [ "$pass" = "$pass2" ] && break; warn "The two passwords are different. Try again."
+    done
+    mkdir -p "$RCLONE_DIR"; chmod 700 "$RCLONE_DIR"
+    local conf="$RCLONE_DIR/rclone.conf" old=""; [ -f "$conf" ] && { old="$conf.before-$(date +%Y%m%d%H%M%S)"; mv "$conf" "$old"; }
+    if [ -n "${LAKSHMI_DRIVE_TEST_DIR:-}" ]; then
+        mkdir -p "$LAKSHMI_DRIVE_TEST_DIR"
+        rclone_run -- config create gdrive local >/dev/null
+        rclone_run -- config create offsite crypt remote="/drive/$DRIVE_FOLDER" password="$pass" --obscure >/dev/null
+    else
+        rclone_run -- config create gdrive drive scope=drive.file token="$token" config_refresh_token=false >/dev/null
+        rclone_run -- config create offsite crypt remote="gdrive:$DRIVE_FOLDER" password="$pass" --obscure >/dev/null
+    fi
+    chmod 600 "$conf"
+    # Check: write, read back and delete a small test file through the encryption.
+    local probe out
+    probe="setup-check-$(date +%s).txt"
+    if out=$(echo "Lakshmi Resort backup check" | rclone_run -i -- rcat "offsite:$probe" 2>&1) &&
+       out=$(rclone_run -- cat "offsite:$probe" 2>&1) && [ "$out" = "Lakshmi Resort backup check" ]; then
+        rclone_run -- deletefile "offsite:$probe" >/dev/null 2>&1 || true
+        ok "Google Drive connected; a test file was encrypted, sent, read back and removed"
+        [ -n "$old" ] && rm -f "$old"
+    else
+        rm -f "$conf"; [ -n "$old" ] && mv "$old" "$conf"
+        die "The test with Google Drive failed: $out"
+    fi
+    echo
+    echo "    From now on every nightly backup is also sent to the folder $DRIVE_FOLDER in that Google Drive."
+    echo "    Run 'sudo lakshmi backup' now to send the first copy."
+    printf '    %sWRITE DOWN THE RECOVERY PASSWORD AND KEEP IT AWAY FROM THIS SERVER.%s\n' "$Y" "$N"
+}
+cmd_drive_list() {
+    [ -f "$RCLONE_DIR/rclone.conf" ] || die "Google Drive is not set up. Run 'sudo lakshmi drive-setup'."
+    assert_docker; step "Backup copies in Google Drive (folder $DRIVE_FOLDER)"
+    rclone_run -- lsf offsite: --dirs-only | sed 's#/$##' | sort -r | sed 's/^/      /'
+}
+
+cmd_restore_from_drive() {
+    # Disaster recovery: works on a brand-new server too. Downloads one copy from Google Drive and decrypts it.
+    [ -f "$RCLONE_DIR/rclone.conf" ] || die "Google Drive is not set up on this server. Run 'sudo lakshmi drive-setup' first, with the SAME recovery password as before."
+    assert_docker
+    local copies latest pick dest
+    copies=$(rclone_run -- lsf offsite: --dirs-only 2>/dev/null | sed 's#/$##' | sort -r)
+    [ -n "$copies" ] || die "No copies found in Google Drive. Is it the right Google account and the same recovery password?"
+    latest=$(printf '%s\n' "$copies" | head -1)
+    step "Copies in Google Drive (newest first)"; printf '%s\n' "$copies" | head -15 | sed 's/^/      /'
+    pick=$(ask "Copy to download" "$latest")
+    printf '%s\n' "$copies" | grep -qx "$pick" || die "No copy called $pick"
+    if [ -f "$ENV_FILE" ]; then dest=$(backup_dir)/from-drive-$pick; else dest=$DEFAULT_BACKUP_DIR/from-drive-$pick; fi
+    mkdir -p "$dest"; chmod 700 "$dest"
+    rclone_run -v "$dest:/data" -- copy "offsite:$pick" /data || die "Download failed"
+    chmod -R go-rwx "$dest"
+    ok "Downloaded and decrypted into $dest"
+    if [ ! -f "$ENV_FILE" ]; then
+        mkdir -p "$CONFIG_DIR"; chmod 700 "$CONFIG_DIR"
+        cp "$dest/settings/production.env" "$ENV_FILE"; chmod 600 "$ENV_FILE"
+        ok "Settings restored to $ENV_FILE"
+        echo "    Next: 'sudo lakshmi install' (it keeps these settings), then:"
+        echo "          sudo lakshmi restore $dest/resort-$pick.dump"
+        return
+    fi
+    ask_yes "Restore this copy now (everything entered after it is LOST)" n && cmd_restore "$dest/resort-$pick.dump"
+    true
+}
+
+# ---------------------------------------------------------------- restore
+cmd_restore() {
+    assert_docker
+    local dump=${1:-} kc dir name
+    dir=$(backup_dir)
+    if [ -z "$dump" ]; then
+        ls -1 "$dir"/resort-*.dump >/dev/null 2>&1 || die "No backup copies (resort-*.dump) in $dir"
+        echo "    Available backup copies (newest first):"
+        ls -1t "$dir"/resort-*.dump | head -10 | while read -r f; do echo "      $(basename "$f")   $(date -r "$f" '+%Y-%m-%d %H:%M')"; done
+        name=$(ask "File to restore" "$(basename "$(ls -1t "$dir"/resort-*.dump | head -1)")")
+        dump=$dir/$name
+    fi
+    [ -f "$dump" ] || die "File not found: $dump"
+    kc=$(dirname "$dump")/$(basename "$dump" | sed 's/^resort-/keycloak-/'); [ -f "$kc" ] || kc=
+    echo
+    printf '    %sBooking data from  : %s%s\n' "$Y" "$dump" "$N"
+    if [ -n "$kc" ]; then printf '    %sStaff accounts from: %s%s\n' "$Y" "$kc" "$N"; else warn "No matching keycloak-*.dump: staff accounts stay as they are now."; fi
+    printf '    %sEverything entered after this backup will be LOST.%s\n' "$R" "$N"
+    [ "$(ask "Type RESTORE to continue" "")" = RESTORE ] || { echo "    Cancelled. Nothing was changed."; return; }
+    step "Making a safety copy of the current data first"
+    # Kept on this server only: on a new server it would be an empty copy, listed first in Google Drive.
+    ( NO_OFFSITE=1; cmd_backup ) || ask_yes "The safety copy failed. Restore anyway" n || die "Cancelled."
+    step "Stopping the booking and sign-in services"
+    compose stop api keycloak proxy
+    restore_one() {
+        local leaf; leaf=$(basename "$1")
+        compose cp "$1" "db:/tmp/$leaf" >/dev/null
+        if compose exec -T db sh -c "pg_restore -U resort_migrator -d $2 --clean --if-exists --single-transaction /tmp/$leaf && rm -f /tmp/$leaf"; then
+            ok "$2 restored from $leaf"; else fail "Restore of $2 failed"; return 1; fi
+    }
+    local rc=0
+    step "Restoring"
+    restore_one "$dump" resort || rc=1
+    [ $rc -eq 0 ] && [ -n "$kc" ] && { restore_one "$kc" keycloak || rc=1; }
+    step "Starting the services again"; compose up -d
+    if wait_ready 10 && [ $rc -eq 0 ]; then cmd_sync_signin; sync_admin_api; ok "Restore finished. Sign in and check the latest bookings."
+    else fail "Restore did not finish cleanly. Run 'sudo lakshmi collect-logs' and send the file to support."; exit 1; fi
+}
+
+cmd_restore_test() {
+    # Quarterly restore test (A19, D-37: restore within 30 minutes, at most 30 minutes of data lost). Restores the
+    # latest base backup plus archived WAL into a temporary container and compares it with the live data.
+    assert_docker
+    local name=lakshmi-restore-test vol="${PROJECT}_dbbackups" start end t0 latest i ready=no mins=0 loss=-1 okv=false
+    local rb=0 lb=0 rp=0 lp=0 rl ll
+    start=$(date -u +%Y-%m-%dT%H:%M:%SZ); t0=$(date +%s)
+    step "Restore test: closing the current log segment"
+    compose exec -T db psql -q -U resort_migrator -d resort -c "SELECT pg_switch_wal()" >/dev/null; sleep 3
+    latest=$(compose exec -T db cat /backups/base/LATEST 2>/dev/null | tr -d '[:space:]')
+    [ -n "$latest" ] || die "No base backup yet. Run 'sudo lakshmi backup' first."
+    ok "Latest base backup: $latest"
+    docker rm -f $name >/dev/null 2>&1 || true
+    step "Restoring into a temporary database (this can take a few minutes)"
+    docker run -d --name $name -v "$vol:/backups:ro" -e POSTGRES_PASSWORD=unused --entrypoint sh postgres:16-alpine -c \
+        "set -e; mkdir -p /var/lib/postgresql/data && cp -a /backups/base/$latest/. /var/lib/postgresql/data/;
+         rm -f /var/lib/postgresql/data/postmaster.pid; touch /var/lib/postgresql/data/recovery.signal;
+         echo \"restore_command = 'cp /backups/wal/%f %p'\" >> /var/lib/postgresql/data/postgresql.auto.conf;
+         echo archive_mode = off >> /var/lib/postgresql/data/postgresql.auto.conf;
+         chown -R postgres:postgres /var/lib/postgresql/data && chmod 700 /var/lib/postgresql/data;
+         exec su-exec postgres postgres -D /var/lib/postgresql/data" >/dev/null
+    for i in $(seq 1 360); do
+        [ "$(docker exec $name psql -U resort_migrator -d resort -tAc 'SELECT NOT pg_is_in_recovery()' 2>/dev/null | tr -d '[:space:]')" = t ] && { ready=yes; break; }
+        sleep 5
+    done
+    mins=$(awk "BEGIN{printf \"%.1f\", ($(date +%s) - $t0) / 60}")
+    live() { compose exec -T db psql -U resort_migrator -d resort -tAc "$1" | tr -d '[:space:]'; }
+    rest() { docker exec $name psql -U resort_migrator -d resort -tAc "$1" | tr -d '[:space:]'; }
+    if [ $ready = yes ]; then
+        rb=$(rest 'SELECT count(*) FROM resort_app.bookings'); lb=$(live 'SELECT count(*) FROM resort_app.bookings')
+        rp=$(rest 'SELECT count(*) FROM resort_app.payments'); lp=$(live 'SELECT count(*) FROM resort_app.payments')
+        rl=$(rest 'SELECT coalesce(extract(epoch FROM max(created_at)),0) FROM resort_app.audit_logs')
+        ll=$(live 'SELECT coalesce(extract(epoch FROM max(created_at)),0) FROM resort_app.audit_logs')
+        loss=$(awk "BEGIN{printf \"%.1f\", ($ll - $rl) / 60}")
+        awk "BEGIN{exit !($mins <= 30 && $loss <= 30)}" && okv=true
+    else docker logs --tail 20 $name 2>&1 | sed 's/^/      /'; fi
+    docker rm -f $name >/dev/null 2>&1 || true
+    end=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    psql_resort >/dev/null <<SQL || true
+INSERT INTO resort_app.backup_runs (kind, started_at, finished_at, succeeded, details)
+VALUES ('RESTORE_TEST', '$start', '$end', $okv, '{"base_backup": "$latest", "restore_minutes": $mins, "data_loss_minutes": $loss, "bookings_restored": ${rb:-0}, "bookings_live": ${lb:-0}, "payments_restored": ${rp:-0}, "payments_live": ${lp:-0}}');
+SQL
+    echo
+    echo "    Restore time : $mins minutes (limit 30)"
+    echo "    Data loss    : $loss minutes (limit 30)"
+    echo "    Bookings     : $rb restored, $lb live    Payments: $rp restored, $lp live"
+    if [ $okv = true ]; then ok "Restore test PASSED (recorded on System health)"; else fail "Restore test FAILED (recorded on System health). Contact support."; exit 1; fi
+}
+
+# ---------------------------------------------------------------- other commands
+cmd_export_certificate() {
+    assert_docker
+    local out="$CONFIG_DIR/lakshmi-resort-certificate.crt" i
+    step "Saving the certificate of this server"
+    for i in $(seq 1 30); do compose exec -T proxy test -f /data/caddy/pki/authorities/local/root.crt && break; sleep 2; done
+    compose cp proxy:/data/caddy/pki/authorities/local/root.crt "$out" >/dev/null 2>&1 || die "The certificate is not ready yet. Wait a minute and try again."
+    chmod 644 "$out"
+    ok "Saved: $out"
+    echo "    Copy it to each staff computer (for example: scp ${SUDO_USER:-user}@$(cfg SITE_ADDRESS):$out .),"
+    echo "    double-click it, Install Certificate, Local Machine, Trusted Root Certification Authorities."
+}
+
+cmd_collect_logs() {
+    assert_docker
+    local stamp work out s
+    stamp=$(date +%Y%m%d-%H%M); work=$(mktemp -d); out=${SUDO_USER:+$(getent passwd "$SUDO_USER" | cut -d: -f6)}; out=${out:-$HOME}/lakshmi-resort-logs-$stamp.tar.gz
+    step "Collecting messages"
+    for s in proxy web api keycloak db; do compose logs --no-color --tail 3000 $s >"$work/$s.log" 2>&1 || true; done
+    cmd_status >"$work/status.txt" 2>&1 || true
+    grep -vE '^[[:space:]]*#' "$ENV_FILE" | grep '=' | grep -vE 'PASSWORD|SECRET|KEY|TOKEN' >"$work/settings-without-secrets.txt" || true
+    [ -f "$(backup_dir)/backup-log.txt" ] && tail -300 "$(backup_dir)/backup-log.txt" >"$work/backup-log.txt"
+    { uname -a; docker version --format '{{.Server.Version}}'; df -h; free -m; } >"$work/system.txt" 2>&1 || true
+    tar -czf "$out" -C "$work" .; rm -rf "$work"
+    [ -n "${SUDO_USER:-}" ] && chown "$SUDO_USER" "$out"
+    ok "Saved: $out  (send this file to support; it contains no passwords)"
+}
+
+cmd_update() {
+    # Put the new release in /opt/lakshmi-resort first (settings stay in /etc/lakshmi-resort).
+    assert_docker
+    step "Backup before the update"
+    ( cmd_backup ) || die "The backup failed, so the update was not started."
+    step "Building and starting the new release (5 to 15 minutes)"
+    ensure_admin_api_secret || true
+    compose up -d --build
+    if wait_ready 15; then cmd_sync_signin; sync_admin_api; ok "Update finished."; else fail "The new release did not become ready. Run 'sudo lakshmi collect-logs'."; exit 1; fi
+}
+
+cmd_install_cron() {
+    local log; log="$(backup_dir)/backup-log.txt"; mkdir -p "$(backup_dir)"
+    [ -d "$(dirname "$CRON_FILE")" ] || die "The cron service is not installed. Run: sudo apt install cron   then try again."
+    cat >"$CRON_FILE" <<EOF
+# Lakshmi Resort - written by "lakshmi install-cron". Times are this server's local time.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Nightly backup at 02:00 (also sent to Google Drive when "lakshmi drive-setup" was done)
+0 2 * * * root /bin/bash $SELF backup >>$log 2>&1
+# Restore test at 03:30 on the first day of January, April, July and October
+30 3 1 1,4,7,10 * root /bin/bash $SELF restore-test >>$log 2>&1
+EOF
+    chmod 644 "$CRON_FILE"
+    chmod 755 "$SELF"; ln -sf "$SELF" /usr/local/bin/lakshmi 2>/dev/null || true   # "sudo lakshmi ..." from anywhere
+    ok "Nightly backup scheduled at 02:00, restore test every three months ($CRON_FILE)"
+    local tz; tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo unknown)
+    [ "$tz" = Asia/Kolkata ] || warn "The server clock is set to time zone $tz, so 02:00 is 02:00 $tz. For India run: sudo timedatectl set-timezone Asia/Kolkata"
+}
+
+usage() {
+    cat <<'EOF'
+Lakshmi Resort - server management (run with sudo)
+
+  sudo lakshmi status              Is everything running? When was the last backup?
+  sudo lakshmi start | stop        Start or stop the system
+  sudo lakshmi add-staff           Add a staff member (temporary password shown once)
+  sudo lakshmi backup              Back up now (also runs every night at 02:00)
+  sudo lakshmi drive-setup         One-time: also send each backup, encrypted, to Google Drive
+  sudo lakshmi drive-list          List the copies in Google Drive
+  sudo lakshmi restore [FILE]      Put back a backup copy (asks before changing anything)
+  sudo lakshmi restore-from-drive  Download a copy from Google Drive (also on a new server) and restore it
+  sudo lakshmi restore-test        Check that the backups can really be restored (nothing live changes)
+  sudo lakshmi export-certificate  Save the certificate staff computers must trust (office-only setup)
+  sudo lakshmi collect-logs        Collect messages for support (no passwords)
+  sudo lakshmi update              Install a new release after copying it into /opt/lakshmi-resort
+  sudo lakshmi sync-signin         Point the sign-in service at SITE_URL again (after an address change)
+  sudo lakshmi install-cron        (Re)create the nightly backup schedule
+  sudo lakshmi install             First installation (safe to run again)
+EOF
+}
+
+main() {
+    local c=${1:-help}; [ $# -gt 0 ] && shift
+    case "$c" in help|-h|--help) usage; return;; esac
+    need_root "$c" "$@"
+    case "$c" in
+        install) cmd_install;; start) cmd_start;; stop) cmd_stop;; status) cmd_status;;
+        add-staff|add-staff-user) cmd_add_staff;;
+        backup) cmd_backup;; restore) cmd_restore "${1:-}";; restore-test) cmd_restore_test;;
+        drive-setup) cmd_drive_setup;; drive-list) cmd_drive_list;; restore-from-drive) cmd_restore_from_drive;;
+        export-certificate) cmd_export_certificate;; collect-logs) cmd_collect_logs;; update) cmd_update;;
+        sync-signin) assert_docker; if ensure_admin_api_secret; then compose up -d api; wait_ready 10 || true; fi
+                     cmd_sync_signin; sync_admin_api;; install-cron) cmd_install_cron;;
+        *) usage; exit 2;;
+    esac
+}
+main "$@"

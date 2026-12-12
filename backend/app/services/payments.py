@@ -10,7 +10,8 @@
 * D-29: refunds raised by staff need Administrator approval (a different user).
 
 A booking is confirmed ONLY from a verified gateway result (signed webhook, verified checkout
-signature, or reconciliation against the gateway), never from a browser redirect (A5.4).
+signature, the gateway's authenticated API polled every minute, or reconciliation against the gateway),
+never from a browser redirect (A5.4).
 """
 from __future__ import annotations
 
@@ -183,7 +184,8 @@ def _payable(db: Session, resort: Resort, booking: Booking, option: str) -> tupl
         if option not in ("ADVANCE", "FULL"):
             raise HTTPException(422, "Choose ADVANCE or FULL for a new booking")
         current_policy(db, resort.id)   # a booking cannot be confirmed without a policy
-        amount = min(cfg.advance_amount, booking.total_amount) if option == "ADVANCE" else booking.total_amount
+        from app.services.pricing import advance_for
+        amount = advance_for(cfg, booking.total_amount) if option == "ADVANCE" else booking.total_amount
         return option, money(amount), alloc
     if booking.status == "CONFIRMED" and booking.amount_due > 0:
         if option not in ("BALANCE", "ADDITIONAL"):
@@ -225,7 +227,8 @@ def start_online_payment(db: Session, resort: Resort, booking: Booking, option: 
 # ---------------------------------------------------------------- payment links (A6.5, B8.12)
 
 def create_link(db: Session, resort: Resort, booking: Booking, *, purpose: str, option: str, via_whatsapp: bool,
-                via_email: bool, actor: int, expires_at: datetime | None = None) -> PaymentLink:
+                via_email: bool, actor: int, expires_at: datetime | None = None, notify: bool = True) -> PaymentLink:
+    """notify=False: the caller sends the link itself (12 Dec 2026: the chatbot sends it with the UPI QR code)."""
     if not (via_whatsapp or via_email):
         raise HTTPException(422, "Send the link by WhatsApp, email or both")
     cust = db.get(Customer, booking.customer_id)
@@ -242,7 +245,7 @@ def create_link(db: Session, resort: Resort, booking: Booking, *, purpose: str, 
                          f"{resort.name} booking {booking.booking_reference}",
                          {"name": cust.full_name, "contact": cust.mobile_e164, **({"email": cust.email} if cust.email else {})},
                          {"booking_ref": booking.booking_reference, "payment_key": key},
-                         f"{settings.public_web_url}/book?ref={booking.booking_reference}")
+                         public_callback(f"/book?ref={booking.booking_reference}"))
     pay = Payment(booking_id=booking.id, payment_kind=kind, provider=g.name, idempotency_key=key, amount=amount,
                   currency="INR", status="INITIATED", is_offline=False, created_at=now(), updated_at=now())
     db.add(pay)
@@ -259,7 +262,7 @@ def create_link(db: Session, resort: Resort, booking: Booking, *, purpose: str, 
             f"({booking.check_in:%d %b} to {booking.check_out:%d %b}) using this secure link: {link['short_url']} . "
             f"The link and your dates are held until {until}.")
     for channel, on, to in (("WHATSAPP", via_whatsapp, cust.mobile_e164), ("EMAIL", via_email, cust.email)):
-        if on:
+        if on and notify:
             messaging.queue(db, resort_id=resort.id, booking_id=booking.id, customer_id=cust.id,
                             event_code="PAYMENT_LINK", channel=channel, to=to, body=body,
                             subject=f"Payment link for booking {booking.booking_reference}",
@@ -314,6 +317,76 @@ def expire_links(db: Session) -> int:
     return len(links)
 
 
+# ---------------------------------------------------------------- polling the gateway (outgoing calls only)
+#
+# Webhooks need the gateway to reach this server from the internet. An installation that is reachable only
+# inside the resort's office (for example https://192.168.1.200) never receives them, so every minute the
+# server asks the gateway itself about payments that are still open. Each payment found goes through
+# apply_gateway_payment, the same idempotent code the webhooks use, so a webhook and a poll reporting the same
+# payment give one outcome. The gateway's API is authenticated with the resort's keys: what it reports is a
+# verified gateway result (A5.4), unlike a browser redirect.
+
+POLL_LOCK = 742_001                      # pg advisory lock: one worker polls at a time
+POLL_LINK_GRACE = timedelta(hours=2)     # keep checking an expired link: it may have been paid just before expiry
+POLL_ORDER_WINDOW = timedelta(hours=6)   # online checkout orders are checked this long after they were created
+POLL_BATCH = 100
+
+
+def poll_gateway(db: Session, resort: Resort) -> dict:
+    """Ask the gateway about open payment links and checkout orders; record what was paid."""
+    if not db.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": POLL_LOCK}).scalar():
+        return {"skipped": "another worker is checking"}
+    t = now()
+    rows = db.execute(text(
+        "SELECT p.id, p.provider_order_id, l.provider_link_id FROM resort_app.payments p "
+        "LEFT JOIN resort_app.payment_links l ON l.payment_id = p.id "
+        "WHERE NOT p.is_offline AND p.status IN ('INITIATED', 'FAILED') AND p.verified_at IS NULL AND ("
+        "  (l.provider_link_id IS NOT NULL AND (l.status = 'CREATED' OR (l.status = 'EXPIRED' AND l.expires_at > :lg)))"
+        "  OR (l.id IS NULL AND p.provider_order_id IS NOT NULL AND p.created_at > :og)) "
+        "ORDER BY p.id LIMIT :n"),
+        {"lg": t - POLL_LINK_GRACE, "og": t - POLL_ORDER_WINDOW, "n": POLL_BATCH}).all()
+    out = {"checked": 0, "recorded": 0, "errors": 0}
+    if not rows:
+        return out
+    g = gw.gateway()
+    for _pid, order_id, link_id in rows:
+        try:
+            raws = g.link_payments(link_id) if link_id else g.order_payments(order_id)
+        except (gw.GatewayError, KeyError, ValueError):
+            out["errors"] += 1
+            continue
+        out["checked"] += 1
+        for raw in raws:    # oldest first: a failed attempt, then the successful retry
+            if raw.get("status") not in ("captured", "authorized", "failed"):
+                continue
+            sp = db.begin_nested()
+            try:
+                res = apply_gateway_payment(db, resort, raw, "SCHEDULER", link_id)
+                sp.commit()
+            except Exception:   # one bad payment must not stop the others; the next run retries
+                sp.rollback()
+                out["errors"] += 1
+                continue
+            if res in ("confirmed", "recorded") or res.startswith("late payment"):
+                out["recorded"] += 1
+    return out
+
+
+def public_callback(path: str) -> str | None:
+    """Where the gateway sends the guest after paying a link. None when this server is only reachable inside the
+    resort's network (a private IP address such as 192.168.1.200): a guest paying from home could not open it,
+    so the gateway shows its own "payment successful" page instead."""
+    import ipaddress
+    from urllib.parse import urlsplit
+    host = urlsplit(settings.public_web_url).hostname or ""
+    try:
+        if ipaddress.ip_address(host).is_private and not ipaddress.ip_address(host).is_loopback:
+            return None
+    except ValueError:
+        pass        # a name, not an IP address: assume it is reachable (a domain, or localhost in development)
+    return f"{settings.public_web_url}{path}"
+
+
 # ---------------------------------------------------------------- confirmation (B8.3)
 
 def _confirm(db: Session, resort: Resort, booking: Booking, alloc: InventoryAllocation, pay: Payment,
@@ -340,10 +413,52 @@ def _confirm(db: Session, resort: Resort, booking: Booking, alloc: InventoryAllo
                                    due_at=balance_due_at(resort, cfg, booking), amount_due=rest, amount_paid=0,
                                    status="PENDING"))
     db.flush()
+    if booking.package_code == "CORPORATE":
+        _confirm_corporate(db, resort, booking)
+    else:
+        _notify(db, booking, "BOOKING_CONFIRMED",
+                f"{resort.name}: booking {booking.booking_reference} is confirmed for {booking.check_in:%d %b %Y} to "
+                f"{booking.check_out:%d %b %Y}. Total {fmt_inr(booking.total_amount)}.",
+                f"Booking {booking.booking_reference} confirmed", "CONFIRMED")
+    send_rules(db, resort, booking)
+
+
+def send_rules(db: Session, resort: Resort, booking: Booking) -> int | None:
+    """12 Dec 2026: with the confirmation, the rules and regulations the guest accepted go to the guest's WhatsApp
+    as a PDF (same outbox, opt-in and 24-hour-window rules as every booking message)."""
+    cust = db.get(Customer, booking.customer_id)
+    if not cust or not cust.mobile_e164:
+        return None
+    when = (f"{booking.check_in:%d %b %Y}" if booking.package_code == "CORPORATE"
+            else f"{booking.check_in:%d %b} to {booking.check_out:%d %b %Y}")
+    return messaging.queue(
+        db, resort_id=resort.id, booking_id=booking.id, customer_id=cust.id, event_code="BOOKING_RULES",
+        channel="WHATSAPP", to=cust.mobile_e164, subject=f"Rules and regulations - booking {booking.booking_reference}",
+        body=f"{resort.name}: rules and regulations for your booking {booking.booking_reference} ({when}). "
+             f"Please read them before you arrive.",
+        dedupe_key=f"booking:{booking.id}:RULES:WHATSAPP", values=template_values(db, booking, cust),
+        extra={"document": {"kind": "rules", "booking_id": booking.id}})
+
+
+def _confirm_corporate(db: Session, resort: Resort, booking: Booking) -> None:
+    """CR-8: a corporate day outing is confirmed as one day with the package times, and the corporate terms the
+    guest accepted are sent automatically on WhatsApp and email (same outbox, consent and fall-back rules)."""
+    from app.services.holds import outing
+    from app.services.terms_service import fmt_time
+    o = outing(db, booking)
     _notify(db, booking, "BOOKING_CONFIRMED",
-            f"{resort.name}: booking {booking.booking_reference} is confirmed for {booking.check_in:%d %b %Y} to "
-            f"{booking.check_out:%d %b %Y}. Total {fmt_inr(booking.total_amount)}.",
-            f"Booking {booking.booking_reference} confirmed", "CONFIRMED")
+            f"{resort.name}: corporate day outing {booking.booking_reference} is confirmed for "
+            f"{booking.check_in:%d %b %Y}, {fmt_time(o['start'])} to {fmt_time(o['end'])}, for {o['persons']} persons. "
+            f"Total {fmt_inr(booking.total_amount)}.",
+            f"Corporate outing {booking.booking_reference} confirmed", "CONFIRMED")
+    terms = db.execute(text(
+        "SELECT a.rendered_content FROM resort_app.booking_terms_acceptance a JOIN resort_app.terms_versions t "
+        "ON t.id = a.terms_version_id WHERE a.booking_id = :b AND t.document_type = 'CORPORATE_TERMS' "
+        "ORDER BY a.id DESC LIMIT 1"), {"b": booking.id}).scalar()
+    if terms:
+        _notify(db, booking, "CORPORATE_TERMS",
+                f"{resort.name} - booking {booking.booking_reference}\n\n{terms}",
+                f"Corporate package terms - booking {booking.booking_reference}", "CORPORATE_TERMS")
 
 
 def _redact(p: dict) -> dict:
@@ -410,7 +525,7 @@ def apply_gateway_payment(db: Session, resort: Resort, raw: dict, source: str, l
     if booking.status == "PENDING_PAYMENT":
         late = alloc.hold_expires_at is not None and alloc.hold_expires_at <= now()
         _confirm(db, resort, booking, alloc, pay,
-                 "Payment verified" + (" (after the hold time; rooms were still free)" if late else ""), actor)
+                 "Payment verified" + (" (after the hold time; the dates were still free)" if late else ""), actor)
         outcome = "confirmed"
     elif booking.status == "EXPIRED":
         outcome = _late_payment(db, resort, booking, alloc, pay, actor)
@@ -433,11 +548,11 @@ def _late_payment(db: Session, resort: Resort, booking: Booking, alloc: Inventor
     rooms taken -> refund automatically."""
     sp = db.begin_nested()
     try:
-        _confirm(db, resort, booking, alloc, pay, "Payment received after the hold expired; rooms were still free",
+        _confirm(db, resort, booking, alloc, pay, "Payment received after the hold expired; the dates were still free",
                  actor)
         sp.commit()
         _recon(db, pay, None, pay.provider_payment_id, "LATE_SUCCESS",
-               "Late payment: rooms still free, booking confirmed automatically", status="RESOLVED")
+               "Late payment: the dates were still free, booking confirmed automatically", status="RESOLVED")
         return "late payment: confirmed"
     except IntegrityError as exc:
         sp.rollback()
@@ -533,29 +648,43 @@ def record_dispute(db: Session, resort: Resort, d: dict) -> str:
 # ---------------------------------------------------------------- offline balance (D-26)
 
 def record_offline(db: Session, resort: Resort, booking: Booking, amount: Decimal, method: str, reference: str | None,
-                   actor: int) -> Payment:
+                   actor: int, *, proof_id: int | None = None) -> Payment:
     cfg = effective_config(db, resort.id)
     allowed = {"UPI": {"UPI"}, "CASH": {"CASH"}, "UPI_CASH": {"UPI", "CASH"}}.get(cfg.offline_balance_methods or "", set())
     if not allowed:
         raise HTTPException(409, "Offline balance payments are not accepted (administrator setting)")
     if method not in allowed:
         raise HTTPException(422, f"{method} is not accepted at the resort; allowed: {', '.join(sorted(allowed))}")
-    walk_in = booking.status == "PENDING_PAYMENT" and booking.booking_channel == "WALK_IN"
-    if booking.status != "CONFIRMED" and not walk_in:
-        raise HTTPException(409, "Offline payments are only for the balance of a confirmed booking, or a walk-in "
-                                 "booking paid at the desk (D-39)")
-    if walk_in:
-        if db.scalar(select(Payment).where(Payment.booking_id == booking.id, Payment.status == "PENDING")):
-            raise HTTPException(409, "A payment for this walk-in booking is already waiting for verification")
+    # D-39 walk-in paid at the desk; 12 Dec 2026: also any held booking paid straight to the resort's UPI ID (the QR
+    # code sent on WhatsApp or shown on the booking page). The booking is confirmed when a person verifies it.
+    held = booking.status == "PENDING_PAYMENT"
+    # 10 Dec 2026: also while the guest is staying (food bill and balance collected at the front desk).
+    if booking.status not in ("CONFIRMED", "CHECKED_IN") and not held:
+        raise HTTPException(409, "Offline payments are only for a held booking (advance or full amount), or the "
+                                 "balance of a confirmed or checked-in booking")
+    if held:
+        alloc = db.get(InventoryAllocation, booking.inventory_allocation_id)
+        if not alloc or alloc.status != "HELD" or alloc.hold_expires_at <= now():
+            raise HTTPException(409, "The hold on these dates has expired: make a new booking")
+        if db.scalar(select(Payment).where(Payment.booking_id == booking.id, Payment.status == "PENDING",
+                                           Payment.is_offline.is_(True))):
+            raise HTTPException(409, "A payment for this booking is already waiting for verification")
         allowed_amounts = {money(booking.non_refundable_amount or 0), money(booking.total_amount)}
         if money(amount) not in allowed_amounts:
-            raise HTTPException(422, f"A walk-in pays the advance ({fmt_inr(booking.non_refundable_amount)}) or the "
-                                     f"full amount ({fmt_inr(booking.total_amount)})")
+            raise HTTPException(422, f"A held booking pays the advance ({fmt_inr(booking.non_refundable_amount)}) or "
+                                     f"the full amount ({fmt_inr(booking.total_amount)})")
     elif amount <= 0 or amount > booking.amount_due:
         raise HTTPException(422, f"Amount must be between ₹0.01 and the amount due ({fmt_inr(booking.amount_due)})")
-    if method == "UPI" and not reference:
+    if method == "UPI" and reference:
+        reference = reference.strip()
+        dup = db.scalar(select(Payment).where(Payment.is_offline.is_(True), Payment.method == "UPI",
+                                              Payment.offline_reference == reference,
+                                              Payment.status.in_(("PENDING", "SUCCESS"))))
+        if dup:
+            raise HTTPException(409, f"UPI reference {reference} is already recorded (payment {dup.id})")
+    if method == "UPI" and not reference and not proof_id:     # a payment screenshot may stand in for it
         raise HTTPException(422, "Enter the UPI transaction reference")
-    kind = ("FULL" if money(amount) == money(booking.total_amount) else "ADVANCE") if walk_in else "BALANCE"
+    kind = ("FULL" if money(amount) == money(booking.total_amount) else "ADVANCE") if held else "BALANCE"
     pay = Payment(booking_id=booking.id, payment_kind=kind, provider="offline", idempotency_key=_key("off"),
                   amount=money(amount), currency="INR", status="PENDING", is_offline=True, method=method,
                   offline_reference=reference, recorded_by_user_id=actor, created_at=now(), updated_at=now())
@@ -564,7 +693,12 @@ def record_offline(db: Session, resort: Resort, booking: Booking, amount: Decima
     write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payments", entity_id=pay.id,
                 action="OFFLINE_RECORDED", before=None,
                 after={"booking": booking.booking_reference, "amount": pay.amount, "method": method,
-                       "reference": reference})
+                       "reference": reference, "screenshot": proof_id})
+    if proof_id:
+        db.execute(text("UPDATE resort_app.payment_proofs SET payment_id = :p WHERE id = :i"), {"p": pay.id, "i": proof_id})
+    if method == "UPI":     # 12 Dec 2026: "payment received? Yes / No" to the resort's WhatsApp number
+        from app.services import payment_check
+        payment_check.notify(db, resort, pay)
     return pay
 
 
@@ -575,13 +709,14 @@ def verify_offline(db: Session, resort: Resort, pay: Payment, actor: int, approv
         raise HTTPException(409, "A second person must verify an offline payment (four-eyes rule)")   # DB-029
     booking = db.scalar(select(Booking).where(Booking.id == pay.booking_id).with_for_update().execution_options(populate_existing=True))
     pay.verified_by_user_id, pay.updated_at = actor, now()
-    if approve and booking.status == "PENDING_PAYMENT":     # D-39 walk-in paid at the desk
+    if approve and booking.status == "PENDING_PAYMENT":     # D-39 walk-in, or a held booking paid to the UPI ID
         alloc = db.scalar(select(InventoryAllocation).where(InventoryAllocation.id == booking.inventory_allocation_id)
                           .with_for_update().execution_options(populate_existing=True))
         if alloc.status != "HELD" or alloc.hold_expires_at <= now():
             raise HTTPException(409, "The hold on these dates has expired: return the money and make a new booking")
         pay.status, pay.verified_at = "SUCCESS", now()
-        _confirm(db, resort, booking, alloc, pay, "Walk-in payment verified at the desk", actor)
+        _confirm(db, resort, booking, alloc, pay, "Walk-in payment verified at the desk"
+                 if booking.booking_channel == "WALK_IN" else f"{pay.method} payment verified by staff", actor)
         recompute(db, booking, "STAFF", f"offline:{pay.id}", actor)
         _notify(db, booking, "PAYMENT_RECEIVED",
                 f"{resort.name}: we received {fmt_inr(pay.amount)} ({pay.method}) for booking "

@@ -18,14 +18,19 @@ export type MenuItem = { code: string; label: string; group: string; path: strin
 /** CR-1 / CR-3: property name, type, whole-property capacity and UPI IDs (public, no sign-in). */
 export type Branding = {
   brand_color: string; property_name: string; property_type: string; whole_property_capacity: number
+  /** CR-6: false = rooms are not let separately; every booking is for the whole property. */
+  rooms_bookable_separately: boolean
   address: string | null; gstin: string | null; upi_ids: { upi_id: string; label: string | null }[]
+  /** CR-8: the corporate package (day outing) when the administrator offers it, else null. */
+  corporate: { rate_per_person: number; min_persons: number; max_persons: number; start: string; end: string
+    alcohol_policy: 'OUTSIDE_ALLOWED' | 'NOT_PERMITTED' } | null
 }
 let brandingPromise: Promise<Branding> | null = null
 export function useBranding(): Branding | null {
   const [b, setB] = useState<Branding | null>(null)
   useEffect(() => {
     brandingPromise ??= get<Branding>('/api/branding')
-    brandingPromise.then(setB).catch(() => { brandingPromise = null })
+    brandingPromise.then((x) => { setB(x); if (x?.property_name) document.title = x.property_name }).catch(() => { brandingPromise = null })
   }, [])
   return b
 }

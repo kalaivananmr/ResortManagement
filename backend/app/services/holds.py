@@ -25,6 +25,7 @@ from app.services.config_service import effective_config
 from app.services.pricing import StayRequest, build_quote
 
 HOLD_DOCUMENTS = ("TERMS", "HOUSE_RULES")
+CORPORATE_DOCUMENTS = ("CORPORATE_TERMS", "HOUSE_RULES")   # CR-8: the corporate package has its own terms
 
 
 @dataclass
@@ -108,7 +109,7 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
     _abuse_checks(db, cfg, customer, ctx)
 
     docs = []
-    for dt in HOLD_DOCUMENTS:
+    for dt in (CORPORATE_DOCUMENTS if quote.get("package") == "CORPORATE" else HOLD_DOCUMENTS):
         v = terms_service.current_version(db, resort.id, dt)
         rendered = terms_service.render_for(db, resort, v.content)
         if not rendered["publishable"]:
@@ -132,7 +133,7 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
         booking_channel=ctx.channel, currency="INR", created_at=now, updated_at=now,
         idempotency_key=ctx.idempotency_key, created_by_user_id=ctx.actor_user_id,
         subtotal_amount=quote["subtotal"], discount_amount=quote["discount_total"], tax_amount=quote["tax_total"],
-        total_amount=quote["total"], non_refundable_amount=quote["non_refundable_amount"],
+        total_amount=quote["total"], non_refundable_amount=quote["non_refundable_amount"], package_code=quote.get("package"),
         payment_state="NOT_PAID", amount_paid=0, amount_refunded=0, amount_due=quote["total"], whole_resort=quote["whole_resort"],
         rounding_adjustment=quote["rounding_adjustment"], price_list_as_of=quote["price_list_as_of"],
         customer_mobile_verified=customer.mobile_verified_at is not None)
@@ -174,6 +175,7 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
                 after={"check_in": req.check_in, "check_out": req.check_out,
                        "rooms": [r["name"] for r in quote["rooms"]], "guests": g["total"],
                        "total": quote["total"], "channel": ctx.channel, "hold_expires_at": alloc.hold_expires_at,
+                       "package": quote.get("package"),
                        "mobile_verified": booking.customer_mobile_verified})
     return booking
 
@@ -220,6 +222,7 @@ def booking_view(db: Session, booking: Booking, staff: bool) -> dict:
         "terms_accepted": [{"document": t[0], "version": t[1], "accepted_by": t[2], "via": t[3], "at": t[4]}
                            for t in terms],
         "created_at": booking.created_at,
+        "package": booking.package_code, "outing": outing(db, booking),
         "customer": {"name": cust.full_name, "mobile": cust.mobile_e164 if staff else _mask(cust.mobile_e164)},
     }
     if staff:
@@ -232,6 +235,15 @@ def booking_view(db: Session, booking: Booking, staff: bool) -> dict:
     return out
 
 
+def outing(db: Session, booking: Booking) -> dict | None:
+    """CR-8: a corporate day outing is shown as one day with the package's times (not check-in / check-out dates)."""
+    if booking.package_code != "CORPORATE":
+        return None
+    cfg = effective_config(db, booking.resort_id, booking.check_in)
+    return {"date": booking.check_in, "start": cfg.corporate_check_in_time, "end": cfg.corporate_check_out_time,
+            "persons": booking.guest_count}
+
+
 def _mask(m: str) -> str:
     return m[:3] + "•" * max(0, len(m) - 7) + m[-4:]
 
@@ -239,13 +251,13 @@ def _mask(m: str) -> str:
 def list_bookings(db: Session, resort: Resort, status: str | None, limit: int = 100) -> list[dict]:
     rows = db.execute(text("""
         SELECT b.booking_reference AS reference, b.status::text AS status, b.booking_channel::text AS channel,
-               b.check_in, b.check_out, b.guest_count, b.total_amount, b.whole_resort, b.created_at,
+               b.check_in, b.check_out, b.guest_count, b.total_amount, b.whole_resort, b.created_at, b.package_code,
                c.full_name AS customer, c.mobile_e164 AS mobile, b.customer_mobile_verified AS mobile_verified,
                a.status::text AS allocation_status, a.hold_expires_at, u.display_name AS created_by,
-               b.payment_state::text AS payment_state,
-               (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order, r.id)
-                  FROM resort_app.allocation_rooms ar JOIN resort_app.rooms r ON r.id = ar.room_id
-                 WHERE ar.allocation_id = a.id) AS rooms
+               b.payment_state::text AS payment_state, b.bill_sent_at,
+               (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)
+                     ELSE (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order, r.id) FROM resort_app.allocation_rooms ar
+                     JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = a.id) END) AS rooms
           FROM resort_app.bookings b
           JOIN resort_app.customers c ON c.id = b.customer_id
           JOIN resort_app.inventory_allocations a ON a.id = b.inventory_allocation_id

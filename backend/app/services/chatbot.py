@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 from fastapi import HTTPException
@@ -45,6 +45,9 @@ BOT_TEXTS = {   # defaults; the administrator edits them as templates (channel W
                             "Reply STOP at any time to stop them.",
     "BOT_OPT_OUT_CONFIRMED": "You will no longer receive booking updates on WhatsApp. Reply YES if you change your mind.",
     "BOT_NON_TEXT": "Sorry, I can read text messages only.",
+    "BOT_BOOKING_FORM": "Please tap \"Booking form\" below: pick your check-in and check-out dates on the calendar, and "
+                        "enter the number of adults, the number of children and their ages. I will reply with the "
+                        "availability and the price.",
 }
 
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov",
@@ -60,8 +63,27 @@ CANCEL = re.compile(r"\b(cancel (my|the|our|this|a)\b|want to cancel|please canc
 EXCEPTION = re.compile(r"\b(discount|cheaper|lower (the )?(price|rate)|reduce (the )?(price|rate)|best price|special price"
                        r"|negotiat|waive|exception|give me a refund|want a refund|refund my|free (stay|night|room)"
                        r"|complimentary stay|offer price)")
+CONFIRM = re.compile(r"^\s*(yes|yes please|yes book|yes,? (reserve|book|confirm)( it)?|ok(ay)?|ok(ay)?,? book( it)?|book|book it|"
+                     r"confirm|confirmed|reserve|reserve it|go ahead|proceed)\s*[.!]*\s*$")
 OPT_IN = re.compile(r"^\s*(yes|start|subscribe)\s*[.!]*\s*$")
 OPT_OUT = re.compile(r"^\s*(stop|unsubscribe)\s*[.!]*\s*$")
+# 12 Dec 2026: the guest paid by the UPI QR code and sends the UPI reference (the 12-digit UTR / RRN shown in GPay,
+# PhonePe, Paytm and BHIM), with or without a word such as "UTR", "ref" or "paid".
+UPI_REF = re.compile(r"(?<![\d+])(\d{12})(?!\d)")
+UPI_WORDS = re.compile(r"\b(utr|rrn|upi|ref|reference|transaction|txn|paid|payment|gpay|phonepe|paytm|bhim)\b")
+INDIAN_MOBILE = re.compile(r"^91[6-9]\d{9}$")
+
+
+def upi_reference(t: str) -> str | None:
+    """The UPI reference in a message, or None. A bare 12-digit number that looks like an Indian mobile number with
+    91 in front counts only next to a payment word."""
+    m = UPI_REF.search(t.replace(" ", "") if len(t) <= 20 else t)
+    if not m:
+        return None
+    ref = m.group(1)
+    if INDIAN_MOBILE.match(ref) and not UPI_WORDS.search(t):
+        return None
+    return ref
 GREETING = re.compile(r"^\s*(hi+|hello|hey|hai|vanakkam|namaste|good (morning|afternoon|evening)|menu|help|start over)\b")
 STAY_WORDS = re.compile(r"\b(avail|book|vacan|room|stay|price|rate|tariff|cost|quote|night)")
 
@@ -197,6 +219,10 @@ class Outcome:
     consent: bool | None = None         # opt-in (True) / opt-out (False) from this message
     context: dict | None = None
     enquiry: dict | None = None         # what to record on the enquiry
+    form: bool = False                  # 12 Dec 2026: send the booking form (dates on a calendar, guests)
+    reserve: dict | None = None         # 12 Dec 2026: the guest said YES to a quote: hold these dates
+    upi_ref: str | None = None          # 12 Dec 2026: the guest sent the UPI reference after paying by the QR code
+    documents: list[dict] | None = None  # 12 Dec 2026: PDFs sent after the replies (the house rules with a quote)
 
 
 def _fmt(d: date) -> str:
@@ -216,8 +242,25 @@ def respond(db: Session, resort: Resort, ctx: dict, message: str) -> Outcome:
     ctx = dict(ctx or {})
     if OPT_OUT.match(t):
         return Outcome([bot_text(db, resort, "BOT_OPT_OUT_CONFIRMED")], consent=False, context=ctx)
+    offer = ctx.get("offer")
+    if offer and CONFIRM.match(t):
+        # 12 Dec 2026: YES after a quote reserves the dates (and agrees to booking updates on WhatsApp)
+        ctx.pop("offer", None)
+        valid = effective_config(db, resort.id).quote_validity_minutes or 30
+        quoted = datetime.fromisoformat(offer["quoted_at"])
+        if datetime.now(timezone.utc) - quoted > timedelta(minutes=valid):
+            s = {"check_in": offer["check_in"], "check_out": offer["check_out"], "adults": offer["adults"],
+                 "children": len(offer.get("ages") or []), "child_ages": offer.get("ages") or [], "whole": True}
+            out = _check(db, resort, ctx, s, list(offer.get("ages") or []))
+            out.replies.insert(0, f"That price was given more than {valid} minutes ago, so I checked again.")
+            return out
+        return Outcome([], consent=True, context=ctx, reserve=offer)
     if OPT_IN.match(t):
         return Outcome([bot_text(db, resort, "BOT_OPT_IN_CONFIRMED")], consent=True, context=ctx)
+    ref = upi_reference(t)
+    if ref:
+        ctx["misses"] = 0
+        return Outcome([], context=ctx, upi_ref=ref)
     if HUMAN.search(t):
         return Outcome([], handover="HUMAN_REQUESTED", context=ctx)
     if CANCEL.search(t):                                   # D-30: the chatbot may not cancel
@@ -283,11 +326,19 @@ def _stay(db: Session, resort: Resort, ctx: dict, p: Parsed, today: date) -> Out
         missing.append("your check-out date (or the number of nights)")
     if not s.get("adults"):
         missing.append("the number of adults")
+    ages = list(s.get("child_ages") or [])
+    if (missing or int(s.get("children") or 0) > len(ages)) and booking_form_available():
+        # 12 Dec 2026: instead of asking question by question, the guest fills in the booking form
+        return Outcome([bot_text(db, resort, "BOT_BOOKING_FORM")], context=ctx, form=True)
     if missing:
         return Outcome([bot_text(db, resort, "BOT_ASK_DETAILS", missing=" and ".join(missing))], context=ctx)
-    ages = list(s.get("child_ages") or [])
     if int(s.get("children") or 0) > len(ages):
         return Outcome([bot_text(db, resort, "BOT_ASK_CHILD_AGES")], context=ctx)
+    return _check(db, resort, ctx, s, ages)
+
+
+def _check(db: Session, resort: Resort, ctx: dict, s: dict, ages: list[int]) -> Outcome:
+    ctx.pop("offer", None)          # only the latest available quote can be reserved with YES
     try:
         return _quote(db, resort, ctx, s, ages)
     except HTTPException as e:
@@ -297,6 +348,98 @@ def _stay(db: Session, resort: Resort, ctx: dict, p: Parsed, today: date) -> Out
                        context=ctx, enquiry={**_enq(s, ages), "availability_result": msg[:200]})
     except Exception:  # A12.2: an engine failure goes to staff
         return Outcome([], handover="INTEGRATION_ERROR", context=ctx, enquiry=_enq(s, ages))
+
+
+# ---------------------------------------------------------------- the booking form (12 Dec 2026)
+
+MAX_CHILD_AGE = 17
+
+
+def form_data(db: Session, resort: Resort) -> dict:
+    """What the form opens with: the dates that can be picked. Check-in from today to the end of the booking
+    window (Resort configuration > maximum days ahead), except the nights already taken; check-out up to the
+    longest stay after that."""
+    today = resort_today(db, resort.id)
+    cfg = effective_config(db, resort.id)
+    last_in = today + timedelta(days=int(cfg.max_advance_booking_days or 365))
+    from app.services.inventory import unavailable_dates
+    return {"min_date": today.isoformat(), "max_date": last_in.isoformat(),
+            "max_check_out": (last_in + timedelta(days=int(cfg.max_nights or 30))).isoformat(),
+            # 13 Dec 2026: dates already booked, held or blocked cannot be picked as check-in in the form
+            "unavailable_dates": unavailable_dates(db, resort, today, last_in + timedelta(days=1))}
+
+
+def _form_date(v: object, today: date) -> date | None:
+    """A date from the form: "2026-12-24", or (older WhatsApp versions) milliseconds since 1970."""
+    v = str(v or "").strip()
+    if not v:
+        return None
+    try:
+        if v.isdigit():
+            from datetime import datetime, timezone
+            from zoneinfo import ZoneInfo
+            return datetime.fromtimestamp(int(v) / 1000, timezone.utc).astimezone(ZoneInfo("Asia/Kolkata")).date()
+        return date.fromisoformat(v[:10])
+    except (ValueError, OverflowError):
+        return None
+
+
+def _whole_number(v: object) -> int | None:
+    v = str(v if v is not None else "").strip()
+    if v == "":
+        return 0
+    return int(v) if re.fullmatch(r"\d{1,2}", v) else None
+
+
+def form_summary(data: dict) -> str:
+    """How the guest's form appears in the conversation (inbox and simulator)."""
+    parts = [f"Check-in {data.get('check_in') or '-'}", f"check-out {data.get('check_out') or '-'}",
+             f"adults {data.get('adults') or '-'}", f"children {data.get('children') or 0}"]
+    if str(data.get("child_ages") or "").strip():
+        parts.append(f"ages {data['child_ages']}")
+    return "Booking form: " + ", ".join(parts)
+
+
+def form_submitted(db: Session, resort: Resort, ctx: dict, data: dict) -> Outcome:
+    """The guest sent the booking form. Check every box, then the availability and the price, as for a typed
+    message; a mistake is explained and the form is sent again."""
+    ctx = dict(ctx or {})
+    ctx["misses"] = 0
+    today = resort_today(db, resort.id)
+    ci, co = _form_date(data.get("check_in"), today), _form_date(data.get("check_out"), today)
+    adults, children = _whole_number(data.get("adults")), _whole_number(data.get("children"))
+    ages_raw = str(data.get("child_ages") or "")
+    ages = [int(a) for a in re.findall(r"\d{1,2}", ages_raw)]
+    problems = []
+    if ci is None:
+        problems.append("pick the check-in date")
+    elif ci < today:
+        problems.append("the check-in date has passed")
+    if co is None:
+        problems.append("pick the check-out date")
+    elif ci and co <= ci:
+        problems.append("the check-out date must be after the check-in date")
+    if not adults:
+        problems.append("enter the number of adults (at least 1)")
+    if children is None:
+        problems.append("enter the number of children as a number (0 if none)")
+    elif len(ages) != children:
+        problems.append(f"enter the age of each child ({children} age{'s' if children != 1 else ''}, for example "
+                        f"\"8, 4\")" if children else "leave the ages empty when no children are coming")
+    elif any(a > MAX_CHILD_AGE for a in ages):
+        problems.append(f"a child's age must be {MAX_CHILD_AGE} or less (count older children as adults)")
+    s = dict(ctx.get("stay") or {})
+    s.update({"check_in": ci.isoformat() if ci else None, "check_out": co.isoformat() if co and ci and co > ci else None,
+              "adults": adults or None, "children": children or 0, "child_ages": ages, "whole": True})
+    ctx["stay"] = s
+    if problems:
+        return Outcome([f"Please correct the booking form: {'; '.join(problems)}."], context=ctx, form=True)
+    return _check(db, resort, ctx, s, ages)
+
+
+def booking_form_available() -> bool:
+    from app.services.messaging import booking_form_available as available
+    return available()
 
 
 def _enq(s: dict, ages: list[int], room_ids: list[int] | None = None) -> dict:
@@ -309,6 +452,8 @@ def _quote(db: Session, resort: Resort, ctx: dict, s: dict, ages: list[int]) -> 
     adults = int(s["adults"])
     guests = adults + len(ages)
     rooms = active_rooms(db, resort.id)
+    if not effective_config(db, resort.id, ci).rooms_bookable_separately:
+        s = {**s, "whole": True}     # CR-6: rooms are not let separately; quote the whole property
     if co <= ci:
         return Outcome(["The check-out date must be after the check-in date. Please send the dates again."], context=ctx)
     taken = {c["room_id"] for c in inventory.conflicts(db, resort.id, [r.id for r in rooms], ci, co)}
@@ -316,8 +461,7 @@ def _quote(db: Session, resort: Resort, ctx: dict, s: dict, ages: list[int]) -> 
     when = f"from {_fmt(ci)} to {_fmt(co)}"
     if s.get("whole"):
         if taken:
-            names = ", ".join(r.room_name for r in free) or "none"
-            return Outcome([f"Sorry, the whole resort is not free {when}. Rooms still free: {names}. Send other dates, "
+            return Outcome([f"Sorry, the whole {resort.property_type.lower()} is not free {when}. Send other dates, "
                             f"or reply STAFF."], context=ctx,
                            enquiry={**_enq(s, ages), "availability_result": "Not available for these dates"})
         chosen, whole = rooms, True
@@ -346,7 +490,7 @@ def _quote(db: Session, resort: Resort, ctx: dict, s: dict, ages: list[int]) -> 
         chosen, whole = sorted(chosen, key=lambda r: (r.sort_order, r.id)), False
     q = build_quote(db, resort, StayRequest(check_in=ci, check_out=co, adults=adults, child_ages=ages,
                                             room_ids=[] if whole else [r.id for r in chosen], whole_resort=whole))
-    names = "The whole resort" if whole else " and ".join(r.room_name for r in chosen)
+    names = f"The whole {resort.property_type.lower()}" if whole else " and ".join(r.room_name for r in chosen)
     cfg = effective_config(db, resort.id)
     params = {"check_in": ci.isoformat(), "check_out": co.isoformat(), "adults": adults}
     if ages:
@@ -354,13 +498,19 @@ def _quote(db: Session, resort: Resort, ctx: dict, s: dict, ages: list[int]) -> 
     params["rooms"] = "whole" if whole else ",".join(r.room_code for r in chosen)
     link = f"{settings.public_web_url}/book?{urlencode(params)}"
     from app.services.terms_service import fmt_inr
+    held = cfg.payment_link_validity_minutes or cfg.hold_duration_minutes
     reply = (f"{names} {'is' if whole or len(chosen) == 1 else 'are'} available {when} ({q['nights']} "
              f"night{'s' if q['nights'] != 1 else ''}) for {_guests(adults, ages)}.\n"
              f"Price: {fmt_inr(q['total'])} in total, including GST ({fmt_inr(q['subtotal'])} + "
              f"{fmt_inr(q['tax_total'])} tax{', rounded to the nearest ₹10' if q['rounding_adjustment'] else ''}).\n"
-             f"To book, use our website; your dates are held for {cfg.hold_duration_minutes} minutes while you pay:\n{link}\n"
-             f"Reply STAFF if you would like our team to help, or YES to get booking updates on WhatsApp.")
+             f"Reply YES to reserve these dates now: I will hold them for you for {held} minutes and send the "
+             f"payment details. By reserving you accept our booking terms and house rules (the PDF below).\n"
+             f"Or book on our website:\n{link}\n"
+             f"Reply STAFF if you would like our team to help.")
+    ctx["offer"] = {"check_in": ci.isoformat(), "check_out": co.isoformat(), "adults": adults, "ages": ages,
+                    "whole": whole, "room_ids": [] if whole else [r.id for r in chosen], "total": str(q["total"]),
+                    "quoted_at": datetime.now(timezone.utc).isoformat()}
     result = f"Available: {', '.join(r['name'] for r in q['rooms'])}, {q['nights']} night(s)"
-    return Outcome([reply], context=ctx,
+    return Outcome([reply], context=ctx, documents=[{"kind": "house_rules", "resort_id": resort.id}],
                    enquiry={**_enq(s, ages, [r.id for r in chosen] if not whole else []), "whole_resort": whole,
                             "availability_result": result, "quoted_total": q["total"]})

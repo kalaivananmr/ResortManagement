@@ -1,6 +1,7 @@
-// Shared booking UI: stay form (dates, rooms, guests) and the itemised price breakdown (A9.2).
-import { useEffect, useState } from 'react'
+// Shared booking UI: stay form (dates, guests; always the whole villa) and the itemised price breakdown (A9.2).
+import { useEffect, useRef, useState } from 'react'
 import { get } from './api'
+import { AvailabilityPicker } from './availability'
 import { inr, useBranding } from './ui'
 
 export type Room = { id: number; code: string; name: string; max_guests: number; standard_guest_count: number | null
@@ -12,6 +13,8 @@ export type Stay = {
   whole_resort: boolean
   adults: number
   child_ages: number[]
+  /** CR-8: CORPORATE = corporate day outing (whole property for one day, price per person with food). */
+  package?: 'CORPORATE' | null
 }
 type Line = {
   service_date: string
@@ -30,7 +33,9 @@ export type Quote = {
   whole_resort: boolean
   rooms: { id: number; name: string }[]
   guests: { adults: number; children: number; free_children: number; total: number }
-  occupancy: { standard_guest_count: number; extra_adults: number; extra_children: number }
+  occupancy: { standard_guest_count: number; extra_adults: number; extra_children: number } | null
+  package?: 'CORPORATE' | null
+  outing?: { date: string; start: string; end: string; persons: number; rate_per_person: number; min_persons: number; max_persons: number } | null
   lines: Line[]
   subtotal: number
   discount_total?: number
@@ -44,13 +49,14 @@ export type Quote = {
   tax_summary: { tax_name: string; rate: number; amount: number }[]
   payment_options: Record<'ADVANCE' | 'FULL', { pay_now: number; balance: number; non_refundable: number }>
   non_refundable_amount: number
+  advance_rule?: { type: 'FLAT' | 'PERCENT'; value: number }
   balance_note: string | null
   valid_until: string
   available?: boolean
   unavailable_room_ids?: number[]
 }
 
-const addDays = (iso: string, n: number) => {
+export const addDays = (iso: string, n: number) => {
   const d = new Date(iso + 'T00:00:00')
   d.setDate(d.getDate() + n)
   return d.toLocaleDateString('en-CA')
@@ -59,6 +65,11 @@ export const todayIST = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia
 export const defaultStay = (): Stay => {
   const ci = addDays(todayIST(), 14)
   return { check_in: ci, check_out: addDays(ci, 1), room_ids: [], whole_resort: false, adults: 2, child_ages: [] }
+}
+/** "09:00:00" -> "9:00 AM" */
+export const fmtTime = (t: string) => {
+  const [h, m] = t.split(':').map(Number)
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
 }
 export const fmtDate = (iso: string) =>
   new Date(iso + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
@@ -71,45 +82,138 @@ export function useRooms() {
   return rooms
 }
 
+/** CR-8: one age box per guest, with "add" and "remove" (instead of a comma-separated list). Empty boxes are ignored. */
+export function AgeList({ value, onChange, testPrefix, noun, addLabel }: {
+  value: number[]; onChange: (ages: number[]) => void; testPrefix: string; noun: string; addLabel: string
+}) {
+  const [rows, setRows] = useState<string[]>(() => value.map(String))
+  // The ages this list last reported. Only a different value from outside (an enquiry or a booking link) resets the
+  // boxes; the list's own edits never do, however fast they come.
+  const reported = useRef(JSON.stringify(value))
+  useEffect(() => {
+    const v = JSON.stringify(value)
+    if (v !== reported.current) {
+      reported.current = v
+      setRows(value.map(String))
+    }
+  }, [value])
+  const emit = (next: string[]) => {
+    const ages = next.filter((r) => r.trim() !== '').map(Number)
+    reported.current = JSON.stringify(ages)
+    setRows(next)
+    onChange(ages)
+  }
+  return (
+    <div className="age-list" data-testid={`${testPrefix}-list`}>
+      {rows.map((r, i) => (
+        <span className="age-item" key={i}>
+          <span className="age-no">{noun} {i + 1}</span>
+          <input type="number" min={0} max={120} inputMode="numeric" placeholder="Age" aria-label={`${noun} ${i + 1} age`}
+            data-testid={`${testPrefix}-${i}`} value={r} onChange={(e) => emit(rows.map((x, j) => (j === i ? e.target.value : x)))} />
+          <button type="button" className="age-remove" data-testid={`remove-${testPrefix}-${i}`} aria-label={`Remove ${noun.toLowerCase()} ${i + 1}`}
+            onClick={() => emit(rows.filter((_, j) => j !== i))}>×</button>
+        </span>
+      ))}
+      <button type="button" className="secondary age-add" data-testid={`add-${testPrefix}`} onClick={() => setRows([...rows, ''])}>{addLabel}</button>
+    </div>
+  )
+}
+
 export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s: Stay) => void; rooms: Room[] }) {
   const brand = useBranding()
-  const [ages, setAges] = useState(value.child_ages.join(', '))
   const set = (p: Partial<Stay>) => onChange({ ...value, ...p })
   const toggle = (id: number) =>
     set({ whole_resort: false, room_ids: value.room_ids.includes(id) ? value.room_ids.filter((x) => x !== id) : [...value.room_ids, id] })
+  // CR-6: when the configuration does not let rooms separately, the stay is always the whole property.
+  const wholeOnly = brand ? !brand.rooms_bookable_separately : false
+  useEffect(() => {
+    if (wholeOnly && (!value.whole_resort || value.room_ids.length)) set({ whole_resort: true, room_ids: [] })
+  }, [wholeOnly, value.whole_resort, value.room_ids.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  const property = (brand?.property_type ?? 'Resort').toLowerCase()
+  const corp = brand?.corporate ?? null
+  const isCorp = value.package === 'CORPORATE'
+  useEffect(() => {   // the administrator switched the package off: back to an ordinary stay
+    if (brand && !corp && isCorp) set({ package: null })
+  }, [brand, corp, isCorp]) // eslint-disable-line react-hooks/exhaustive-deps
+  const kind = corp && (
+    <div className="row" style={{ marginBottom: 10 }} role="radiogroup" aria-label="Booking type" data-testid="booking-kind">
+      <button type="button" className={`room-chip ${!isCorp ? 'on' : ''}`} data-testid="kind-stay" aria-pressed={!isCorp}
+        onClick={() => set({ package: null, check_out: value.check_out <= value.check_in ? addDays(value.check_in, 1) : value.check_out })}>
+        <strong>Stay</strong><small>nights at the {property}</small>
+      </button>
+      <button type="button" className={`room-chip ${isCorp ? 'on' : ''}`} data-testid="kind-corporate" aria-pressed={isCorp}
+        onClick={() => set({ package: 'CORPORATE', check_out: addDays(value.check_in, 1), whole_resort: true, room_ids: [], child_ages: [],
+          adults: Math.min(Math.max(value.adults, corp.min_persons), corp.max_persons) })}>
+        <strong>Corporate day outing</strong>
+        <small>{inr(corp.rate_per_person)} per person, food included · {fmtTime(corp.start)}–{fmtTime(corp.end)}</small>
+      </button>
+    </div>
+  )
+  if (isCorp && corp) {
+    return (
+      <div className="stay-form" data-testid="corporate-form">
+        {kind}
+        <div className="row">
+          <label className="field">
+            <span className="lbl">From date</span>
+            <input type="date" data-testid="outing-date" value={value.check_in}
+              onChange={(e) => set({ check_in: e.target.value, check_out: addDays(e.target.value, 1) })} />
+          </label>
+          <label className="field">
+            <span className="lbl">To date</span>
+            {/* 9 Dec 2026: a day outing ends the same day; the To date follows the From date */}
+            <input type="date" data-testid="outing-to" value={value.check_in} readOnly disabled title="A corporate day outing ends the same day" />
+          </label>
+          <label className="field">
+            <span className="lbl">Number of persons</span>
+            <input type="number" min={corp.min_persons} max={corp.max_persons} data-testid="persons" value={value.adults} style={{ width: 110 }}
+              onChange={(e) => set({ adults: Number(e.target.value) })} />
+          </label>
+        </div>
+        <AvailabilityPicker single checkIn={value.check_in} checkOut={addDays(value.check_in, 1)} testId="pick"
+          onPick={(ci) => set({ check_in: ci, check_out: addDays(ci, 1) })} />
+        <p className="subtitle" data-testid="corporate-info">
+          The whole {property} for your group from {fmtTime(corp.start)} to {fmtTime(corp.end)} (no overnight stay) ·
+          {' '}{corp.min_persons}–{corp.max_persons} persons · {inr(corp.rate_per_person)} per person including food, plus taxes ·
+          {' '}{corp.alcohol_policy === 'OUTSIDE_ALLOWED' ? 'outside alcohol allowed' : 'no alcohol'}.
+        </p>
+      </div>
+    )
+  }
   return (
     <div className="stay-form">
+      {kind}
       <div className="row">
         <label className="field">
           <span className="lbl">Check-in</span>
           <input type="date" data-testid="check-in" value={value.check_in}
-            onChange={(e) => set({ check_in: e.target.value, check_out: value.check_out <= e.target.value ? addDays(e.target.value, 1) : value.check_out })} />
+            onChange={(e) => set({ check_in: e.target.value, check_out: e.target.value ? addDays(e.target.value, 1) : value.check_out })} />
         </label>
         <label className="field">
           <span className="lbl">Check-out</span>
-          <input type="date" data-testid="check-out" value={value.check_out} onChange={(e) => set({ check_out: e.target.value })} />
+          <input type="date" data-testid="check-out" value={value.check_out} min={value.check_in ? addDays(value.check_in, 1) : undefined} onChange={(e) => set({ check_out: e.target.value })} />
         </label>
         <label className="field">
           <span className="lbl">Adults</span>
           <input type="number" min={1} data-testid="adults" value={value.adults} style={{ width: 90 }}
             onChange={(e) => set({ adults: Number(e.target.value) })} />
         </label>
-        <label className="field" style={{ flex: 1 }}>
+        <div className="field" style={{ flex: 1 }}>
           <span className="lbl">Children's ages</span>
-          <input data-testid="child-ages" placeholder="e.g. 8, 4" value={ages}
-            onChange={(e) => {
-              setAges(e.target.value)
-              set({ child_ages: e.target.value.split(/[\s,]+/).filter(Boolean).map(Number) })
-            }} />
-        </label>
+          <AgeList value={value.child_ages} onChange={(child_ages) => set({ child_ages })}
+            testPrefix="child-age" noun="Child" addLabel="+ Add child" />
+        </div>
       </div>
+      <AvailabilityPicker checkIn={value.check_in} checkOut={value.check_out} allowPartly={!value.whole_resort} testId="pick"
+        onPick={(check_in, check_out) => set({ check_in, check_out })} />
       <div className="room-picker" data-testid="room-picker">
         <button type="button" data-testid="pick-whole" className={`room-chip ${value.whole_resort ? 'on' : ''}`}
-          onClick={() => set({ whole_resort: !value.whole_resort, room_ids: [] })}>
-          <strong data-testid="whole-label">Whole {(brand?.property_type ?? 'Resort').toLowerCase()}</strong>
-          <small>all {rooms.length} rooms · up to {brand?.whole_property_capacity ?? rooms.reduce((a, r) => a + r.max_guests, 0)} guests</small>
+          onClick={() => { if (!wholeOnly) set({ whole_resort: !value.whole_resort, room_ids: [] }) }} aria-pressed={value.whole_resort}>
+          <strong data-testid="whole-label">Whole {property}</strong>
+          <small>up to {brand?.whole_property_capacity ?? rooms.reduce((a, r) => a + r.max_guests, 0)} guests</small>
+          {wholeOnly && <small data-testid="whole-only-note">Booked as the whole {property}.</small>}
         </button>
-        {rooms.map((r) => (
+        {!wholeOnly && rooms.map((r) => (
           <button type="button" key={r.id} data-testid={`pick-room-${r.code}`}
             className={`room-chip ${value.room_ids.includes(r.id) ? 'on' : ''}`} onClick={() => toggle(r.id)}>
             <strong>{r.name}</strong>
@@ -123,19 +227,26 @@ export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s
 }
 
 export function QuoteView({ q }: { q: Quote }) {
+  const brand = useBranding()
+  const percent = q.advance_rule?.type === 'PERCENT' ? Number(q.advance_rule.value) : null
+  const o = q.package === 'CORPORATE' ? q.outing : null
   return (
     <div data-testid="quote">
       <div className="quote-head">
-        <div>
-          <strong>{q.whole_resort ? 'Whole resort' : q.rooms.map((r) => r.name).join(' + ')}</strong> · {fmtDate(q.check_in)} → {fmtDate(q.check_out)} ·{' '}
+        {o ? (
+          <div data-testid="quote-outing">
+            <strong>Corporate day outing</strong> · {fmtDate(o.date)} · {fmtTime(o.start)}–{fmtTime(o.end)} · {o.persons} persons · whole {(brand?.property_type ?? 'resort').toLowerCase()}
+          </div>
+        ) : <div>
+          <strong>{q.whole_resort ? `Whole ${(brand?.property_type ?? 'resort').toLowerCase()}` : q.rooms.map((r) => r.name).join(' + ')}</strong> · {fmtDate(q.check_in)} → {fmtDate(q.check_out)} ·{' '}
           {q.nights} night{q.nights > 1 ? 's' : ''} · {q.guests.adults} adult{q.guests.adults !== 1 ? 's' : ''}
           {q.guests.children ? `, ${q.guests.children} child${q.guests.children > 1 ? 'ren' : ''}` : ''}
-        </div>
+        </div>}
         {q.available === false && <span className="badge bad" data-testid="quote-unavailable">Not available for these dates</span>}
         {q.available === true && <span className="badge ok" data-testid="quote-available">Available</span>}
       </div>
       <table className="quote-table" data-testid="quote-lines">
-        <thead><tr><th>Night</th><th>Item</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Amount</th><th className="num">Tax</th></tr></thead>
+        <thead><tr><th>{o ? 'Date' : 'Night'}</th><th>Item</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Amount</th><th className="num">Tax</th></tr></thead>
         <tbody>
           {q.lines.map((l, i) => (
             <tr key={i}>
@@ -147,7 +258,7 @@ export function QuoteView({ q }: { q: Quote }) {
         </tbody>
         <tfoot>
           {q.discount && (
-            <tr data-testid="q-discount"><td colSpan={4}>Discount: {q.discount.name}{q.discount.code ? ` (${q.discount.code})` : ''}, {Number(q.discount.percent_of_stay)}% of the stay; already taken off the room amounts above
+            <tr data-testid="q-discount"><td colSpan={4}>Discount: {q.discount.name}{q.discount.code ? ` (${q.discount.code})` : ''}, {Number(q.discount.percent_of_stay)}% of the stay; already taken off the rent above
               {q.discount.mobile_bound && !q.discount.mobile_checked && <small data-testid="q-discount-mobile"><br />This code is for one mobile number; it is checked against the guest's verified number when the dates are held.</small>}
               {q.discount.expires_on && <small data-testid="q-discount-expiry"><br />Code valid until {fmtDate(q.discount.expires_on)}.</small>}</td><td className="num">−{inr(q.discount.amount)}</td><td /></tr>
           )}
@@ -160,14 +271,14 @@ export function QuoteView({ q }: { q: Quote }) {
         </tfoot>
       </table>
       <div className="cards" style={{ marginTop: 14 }}>
-        <div className="card"><div className="k">Pay now (advance)</div><div className="v" data-testid="q-advance">{inr(q.payment_options.ADVANCE.pay_now)}</div></div>
+        <div className="card"><div className="k" data-testid="q-advance-label">Pay now (advance{percent !== null ? ` ${percent}%` : ''})</div><div className="v" data-testid="q-advance">{inr(q.payment_options.ADVANCE.pay_now)}</div></div>
         <div className="card"><div className="k">Non-refundable</div><div className="v">{inr(q.non_refundable_amount)}</div></div>
         <div className="card"><div className="k">Balance</div><div className="v">{inr(q.payment_options.ADVANCE.balance)}</div></div>
         <div className="card"><div className="k">Or pay in full</div><div className="v">{inr(q.payment_options.FULL.pay_now)}</div></div>
       </div>
       <p className="subtitle">
-        Standard occupancy {q.occupancy.standard_guest_count}; extra adults {q.occupancy.extra_adults}, extra children {q.occupancy.extra_children}
-        {q.guests.free_children ? ` (${q.guests.free_children} young child${q.guests.free_children > 1 ? 'ren' : ''} free)` : ''}.{' '}
+        {q.occupancy && <>Standard occupancy {q.occupancy.standard_guest_count}; extra adults {q.occupancy.extra_adults}, extra children {q.occupancy.extra_children}
+        {q.guests.free_children ? ` (${q.guests.free_children} young child${q.guests.free_children > 1 ? 'ren' : ''} free)` : ''}.{' '}</>}
         {q.balance_note ? `${q.balance_note}.` : ''} Price valid until {new Date(q.valid_until).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', timeStyle: 'short' })}.
       </p>
     </div>
