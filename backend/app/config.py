@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     whatsapp_access_token: str = ""
     whatsapp_app_secret: str = "dev-only-whatsapp-app-secret"      # signs webhooks (X-Hub-Signature-256)
     whatsapp_verify_token: str = "dev-only-whatsapp-verify-token"  # webhook subscription check
+    # 12 Dec 2026: the booking form (WhatsApp Flow). Publish app/booking_form.flow.json with
+    # `python -m app.whatsapp_flow publish` (needs the WhatsApp Business Account id) and put the flow id here.
+    # Empty with the real connection = the chatbot asks for the dates and guests in text, as before.
+    whatsapp_business_account_id: str = ""
+    whatsapp_booking_flow_id: str = ""
 
     # D-20: copies of guests' photo IDs are encrypted with this key (Fernet). Production: set ID_COPY_KEY.
     id_copy_key: str = "ZGV2LW9ubHktaWQtY29weS1rZXktY2hhbmdlLW1lITE="

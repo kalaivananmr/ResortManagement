@@ -190,6 +190,26 @@ def sim_send(body: SimIn):
     return sim_open(SimPhone(mobile=mobile))
 
 
+class SimForm(BaseModel):
+    mobile: str = Field(min_length=8, max_length=20)
+    name: str = Field(default="WhatsApp guest", max_length=80)
+    check_in: str = Field(default="", max_length=20)
+    check_out: str = Field(default="", max_length=20)
+    adults: str = Field(default="", max_length=5)
+    children: str = Field(default="", max_length=5)
+    child_ages: str = Field(default="", max_length=80)
+
+
+@sim.post("/form")
+def sim_form(body: SimForm):
+    """12 Dec 2026: the simulated phone sends the filled-in booking form (as WhatsApp sends a Flow reply)."""
+    _sim_on()
+    mobile = normalise_mobile(body.mobile)
+    raw = whatsapp.sim_form_payload(mobile, body.name, body.model_dump(exclude={"mobile", "name"}))
+    process(raw, whatsapp.signature(raw))
+    return sim_open(SimPhone(mobile=mobile))
+
+
 @sim.post("/open")
 def sim_open(body: SimPhone):
     """The simulated phone opens the chat: messages sent to it are reported delivered and read."""
@@ -209,16 +229,25 @@ def sim_open(body: SimPhone):
 
 
 @sim.get("/media/{message_id}")
-def sim_media(message_id: int):
-    """9 Dec 2026: the QR picture of a payment message, as the simulated phone shows it."""
+def sim_media(message_id: int, t: str | None = Query(default=None)):
+    """9 Dec 2026: the QR picture of a payment message, as the simulated phone shows it. 12 Dec 2026: the PDF of a
+    document message (rules and regulations, bill), opened with the token the thread gives (guests' details)."""
     _sim_on()
+    import hmac as _hmac
     from fastapi import Response
     from sqlalchemy import text as sql_text
+    from app.services import pdfs
     from app.services.upi_qr import qr_png
     with SessionLocal() as db:
-        upi = db.execute(sql_text("SELECT n.payload->>'upi_link' FROM resort_app.whatsapp_messages m JOIN "
-                                  "resort_app.notifications n ON n.id = m.notification_id WHERE m.id = :i"),
-                         {"i": message_id}).scalar()
-    if not upi:
+        row = db.execute(sql_text("SELECT n.payload->>'upi_link' AS upi, n.payload->'document' AS doc FROM "
+                                  "resort_app.whatsapp_messages m JOIN resort_app.notifications n "
+                                  "ON n.id = m.notification_id WHERE m.id = :i"), {"i": message_id}).first()
+        if row and row.doc:
+            if not t or not _hmac.compare_digest(t, whatsapp.media_token(message_id)):
+                raise HTTPException(404, "No document")
+            pdf, filename = pdfs.build(db, row.doc)
+            return Response(pdf, media_type="application/pdf", headers={
+                "Cache-Control": "no-store", "Content-Disposition": f'inline; filename="{filename}"'})
+    if not row or not row.upi:
         raise HTTPException(404, "No picture")
-    return Response(qr_png(upi), media_type="image/png", headers={"Cache-Control": "no-store"})
+    return Response(qr_png(row.upi), media_type="image/png", headers={"Cache-Control": "no-store"})

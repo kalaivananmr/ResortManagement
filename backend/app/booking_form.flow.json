@@ -1,0 +1,42 @@
+{
+  "version": "5.0",
+  "screens": [
+    {
+      "id": "BOOKING",
+      "title": "Booking details",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "min_date": {"type": "string", "__example__": "2026-12-12"},
+        "max_date": {"type": "string", "__example__": "2027-04-11"},
+        "max_check_out": {"type": "string", "__example__": "2027-05-11"}
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "Form",
+            "name": "form",
+            "children": [
+              {"type": "TextBody", "text": "Pick your dates and tell us who is coming. We will reply with the availability and the price."},
+              {"type": "DatePicker", "name": "check_in", "label": "Check-in date", "required": true,
+               "min-date": "${data.min_date}", "max-date": "${data.max_date}"},
+              {"type": "DatePicker", "name": "check_out", "label": "Check-out date", "required": true,
+               "min-date": "${data.min_date}", "max-date": "${data.max_check_out}"},
+              {"type": "TextInput", "name": "adults", "label": "Number of adults", "input-type": "number",
+               "required": true},
+              {"type": "TextInput", "name": "children", "label": "Number of children", "input-type": "number",
+               "required": false, "helper-text": "0 if no children"},
+              {"type": "TextInput", "name": "child_ages", "label": "Children's ages", "input-type": "text",
+               "required": false, "helper-text": "One age for each child, for example 8, 4"},
+              {"type": "Footer", "label": "Check availability",
+               "on-click-action": {"name": "complete", "payload": {
+                 "check_in": "${form.check_in}", "check_out": "${form.check_out}", "adults": "${form.adults}",
+                 "children": "${form.children}", "child_ages": "${form.child_ages}"}}}
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -254,7 +254,7 @@ def list_bookings(db: Session, resort: Resort, status: str | None, limit: int = 
                b.check_in, b.check_out, b.guest_count, b.total_amount, b.whole_resort, b.created_at, b.package_code,
                c.full_name AS customer, c.mobile_e164 AS mobile, b.customer_mobile_verified AS mobile_verified,
                a.status::text AS allocation_status, a.hold_expires_at, u.display_name AS created_by,
-               b.payment_state::text AS payment_state,
+               b.payment_state::text AS payment_state, b.bill_sent_at,
                (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)
                      ELSE (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order, r.id) FROM resort_app.allocation_rooms ar
                      JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = a.id) END) AS rooms

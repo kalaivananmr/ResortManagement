@@ -145,6 +145,7 @@ class Booking(Base):
     enquiry_id: Mapped[int | None]
     checked_in_at: Mapped[datetime | None]
     checked_out_at: Mapped[datetime | None]
+    bill_sent_at: Mapped[datetime | None]          # 12 Dec 2026: the bill went to the guest's WhatsApp
     amount_refunded: Mapped[Decimal]
     next_due_at: Mapped[datetime | None]
     payment_state_updated_at: Mapped[datetime | None]

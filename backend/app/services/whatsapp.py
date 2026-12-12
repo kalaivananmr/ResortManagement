@@ -90,10 +90,18 @@ def inbound(db: Session, resort: Resort, m: dict, name: str | None) -> int | Non
     conv = _conversation(db, resort, mobile, name)
     kind = m.get("type", "text")
     body = (m.get("text") or {}).get("body") if kind == "text" else None
+    form = None     # 12 Dec 2026: the booking form, sent back from WhatsApp as an "nfm_reply"
+    if kind == "interactive" and (m.get("interactive") or {}).get("type") == "nfm_reply":
+        try:
+            form = json.loads((m["interactive"].get("nfm_reply") or {}).get("response_json") or "{}")
+        except (TypeError, ValueError):
+            form = {}
+        kind = "form"
+    shown = chatbot.form_summary(form) if form is not None else body if body is not None else f"[{kind}]"
     db.execute(text("INSERT INTO resort_app.whatsapp_messages (enquiry_id, conversation_id, provider_message_id, "
                     "direction, message_type, message_text, delivery_status, sender) VALUES (:e, :c, :m, 'INBOUND', :t, "
                     ":x, 'RECEIVED', 'CUSTOMER')"),
-               {"e": conv.enquiry_id, "c": conv.id, "m": mid, "t": kind, "x": body if body is not None else f"[{kind}]"})
+               {"e": conv.enquiry_id, "c": conv.id, "m": mid, "t": kind, "x": shown})
     db.execute(text("UPDATE resort_app.whatsapp_conversations SET last_inbound_at = now(), updated_at = now() "
                     "WHERE id = :i"), {"i": conv.id})
     cfg = effective_config(db, resort.id)
@@ -102,21 +110,105 @@ def inbound(db: Session, resort: Resort, m: dict, name: str | None) -> int | Non
     if not cfg.chatbot_enabled:
         _handover(db, resort, conv, None)
         return conv.id
-    if body is None:
+    if form is not None:
+        out = chatbot.form_submitted(db, resort, conv.bot_context, form)
+    elif body is None:
         _reply(db, resort, conv, mid, [chatbot.bot_text(db, resort, "BOT_NON_TEXT")])
         return conv.id
-    out = chatbot.respond(db, resort, conv.bot_context, body)
+    else:
+        out = chatbot.respond(db, resort, conv.bot_context, body)
     if out.consent is not None:                          # A12.3: opt-in recorded before business messages
         messaging.record_consent(db, conv.customer_id, out.consent, "WHATSAPP")
     db.execute(text("UPDATE resort_app.whatsapp_conversations SET bot_context = CAST(:c AS jsonb) WHERE id = :i"),
                {"c": json.dumps(out.context or {}), "i": conv.id})
     if out.enquiry:
         _record_enquiry(db, conv.enquiry_id, out.enquiry)
+    if out.reserve:
+        out.replies.extend(_reserve(db, resort, conv, out.reserve))
     replies = list(out.replies)
     if out.handover:
         replies.append(_handover(db, resort, conv, out.handover, send=False))
-    _reply(db, resort, conv, mid, replies)
+    if out.form:     # the last text goes with the form's button
+        intro = replies.pop() if replies else chatbot.bot_text(db, resort, "BOT_BOOKING_FORM")
+        _reply(db, resort, conv, mid, replies)
+        _reply_form(db, resort, conv, mid, intro)
+    else:
+        _reply(db, resort, conv, mid, replies)
     return conv.id
+
+
+def _reply_form(db: Session, resort: Resort, conv, inbound_id: str | None, intro: str) -> None:
+    """12 Dec 2026: the booking form (a WhatsApp Flow): calendars for check-in and check-out, the number of adults,
+    the number of children and their ages."""
+    messaging.queue(db, resort_id=resort.id, event_code="CHATBOT_REPLY", channel="WHATSAPP", to=conv.wa_contact_e164,
+                    body=intro, dedupe_key=f"wa:{conv.id}:{inbound_id or uuid.uuid4().hex}:form",
+                    customer_id=conv.customer_id,
+                    extra={"flow": {"cta": "Booking form", "token": f"booking-form:{conv.id}",
+                                    "data": chatbot.form_data(db, resort)}})
+
+
+# ---------------------------------------------------------------- reserving from the chat (12 Dec 2026)
+
+def bot_user_id(db: Session, resort: Resort) -> int:
+    """The "WhatsApp assistant" user that holds made by the chatbot are recorded against. It has no roles and no
+    sign-in (its subject is not a Keycloak account)."""
+    db.execute(text("INSERT INTO resort_app.users (resort_id, identity_provider_subject, display_name) VALUES "
+                    "(:r, 'system:whatsapp-assistant', 'WhatsApp assistant') ON CONFLICT DO NOTHING"), {"r": resort.id})
+    return db.execute(text("SELECT id FROM resort_app.users WHERE resort_id = :r AND "
+                           "identity_provider_subject = 'system:whatsapp-assistant'"), {"r": resort.id}).scalar()
+
+
+def _reserve(db: Session, resort: Resort, conv, offer: dict) -> list[str]:
+    """The guest replied YES to a quote: hold the dates as a WhatsApp booking, accepted by the guest, and send the
+    payment link with the UPI QR code in one message. The booking is confirmed when the payment is verified, as
+    every booking; the confirmation and the rules and regulations PDF follow on WhatsApp."""
+    from datetime import date as _date, timedelta
+    from zoneinfo import ZoneInfo
+    from app.models_booking import Booking, Customer, InventoryAllocation
+    from app.services import payments, upi_qr
+    from app.services.pricing import StayRequest
+    from app.services.terms_service import fmt_inr
+    cust = db.get(Customer, conv.customer_id)
+    cfg = effective_config(db, resort.id)
+    req = StayRequest(check_in=_date.fromisoformat(offer["check_in"]), check_out=_date.fromisoformat(offer["check_out"]),
+                      adults=int(offer["adults"]), child_ages=list(offer.get("ages") or []),
+                      room_ids=list(offer.get("room_ids") or []), whole_resort=bool(offer.get("whole", True)))
+    actor = bot_user_id(db, resort)
+    sp = db.begin_nested()
+    try:
+        b = holds.create_hold(db, resort, req, cust, holds.HoldContext(
+            channel="WHATSAPP", accepted_by="CUSTOMER", actor_user_id=actor, mobile_verified=True,
+            idempotency_key=f"wa-reserve:{conv.id}:{offer['quoted_at']}"), accept_terms=True)
+        if b.status != "PENDING_PAYMENT":
+            sp.commit()
+            return [f"Your booking {b.booking_reference} is already {b.status.replace('_', ' ').lower()}."]
+        b.customer_mobile_verified = True
+        alloc = db.get(InventoryAllocation, b.inventory_allocation_id)
+        if cfg.payment_link_validity_minutes:
+            alloc.hold_expires_at = now() + timedelta(minutes=cfg.payment_link_validity_minutes)
+            payments.create_link(db, resort, b, purpose="BOOKING", option="ADVANCE", via_whatsapp=True,
+                                 via_email=False, actor=actor, expires_at=alloc.hold_expires_at, notify=False)
+        db.execute(text("UPDATE resort_app.enquiries SET booking_id = :b, enquiry_status = 'CONVERTED', "
+                        "updated_at = now() WHERE id = :e AND booking_id IS NULL"),
+                   {"b": b.id, "e": conv.enquiry_id})
+        sp.commit()
+    except HTTPException as e:
+        sp.rollback()
+        d = e.detail
+        why = "; ".join(d.get("errors") or [d.get("message", "")]) if isinstance(d, dict) else str(d)
+        return [f"Sorry, I could not reserve these dates: {why}. Send other dates, or reply STAFF for our team."]
+    until = alloc.hold_expires_at.astimezone(ZoneInfo(resort.timezone)).strftime("%d %b, %I:%M %p")
+    intro = (f"Reserved! Booking {b.booking_reference} is held for you until {until}. Total "
+             f"{fmt_inr(b.total_amount)}. Pay the amount below to confirm it; the confirmation and the rules and "
+             f"regulations will come here.")
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="bookings", entity_id=b.booking_reference,
+                action="WHATSAPP_RESERVE", before=None, after={"conversation": conv.id, "total": str(b.total_amount),
+                                                               "hold_until": alloc.hold_expires_at.isoformat()})
+    try:
+        upi_qr.share_payment(db, resort, b, actor, intro=intro, sender="BOT")
+        return []
+    except HTTPException:     # no payment link and no UPI ID set: the team sends the payment details
+        return [intro.replace("Pay the amount below to confirm it", "Our team will send you how to pay")]
 
 
 def _record_enquiry(db: Session, eid: int, e: dict) -> None:
@@ -372,6 +464,23 @@ def sim_payload(mobile: str, name: str, body: str) -> bytes:
                                 "type": "text", "text": {"body": body}}]}}]}]}).encode()
 
 
+def sim_form_payload(mobile: str, name: str, data: dict) -> bytes:
+    """A Meta-format webhook body for a filled-in booking form (interactive nfm_reply)."""
+    wa = mobile.lstrip("+")
+    return json.dumps({"object": "whatsapp_business_account", "entry": [{"id": "SIM", "changes": [{"field": "messages",
+        "value": {"messaging_product": "whatsapp", "metadata": {"phone_number_id": "SIM"},
+                  "contacts": [{"wa_id": wa, "profile": {"name": name}}],
+                  "messages": [{"from": wa, "id": f"wamid.IN{uuid.uuid4().hex[:20]}", "timestamp": str(int(time.time())),
+                                "type": "interactive", "interactive": {"type": "nfm_reply", "nfm_reply": {
+                                    "name": "flow", "body": "Sent",
+                                    "response_json": json.dumps({**data, "flow_token": "sim"})}}}]}}]}]}).encode()
+
+
+def media_token(message_id: int) -> str:
+    """The simulated phone opens a PDF with this token (the PDFs hold guests' details)."""
+    return hmac.new(settings.whatsapp_app_secret.encode(), f"media:{message_id}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
 def sim_status_payload(ids: list[str], status: str) -> bytes:
     return json.dumps({"object": "whatsapp_business_account", "entry": [{"id": "SIM", "changes": [{"field": "messages",
         "value": {"messaging_product": "whatsapp", "statuses": [
@@ -380,17 +489,26 @@ def sim_status_payload(ids: list[str], status: str) -> bytes:
 
 def sim_thread(db: Session, resort: Resort, mobile: str) -> list[dict]:
     """What the guest's phone shows: every message to and from this number."""
-    return [dict(r._mapping) for r in db.execute(text("""
+    rows = db.execute(text("""
         SELECT m.id, m.direction, m.sender, m.message_text, m.message_type, m.template_name, m.delivery_status,
                m.provider_message_id, m.received_at AS at,
                (m.message_type = 'image' AND (SELECT n.payload->>'upi_link' FROM resort_app.notifications n
-                                              WHERE n.id = m.notification_id) IS NOT NULL) AS has_qr
+                                              WHERE n.id = m.notification_id) IS NOT NULL) AS has_qr,
+               (SELECT n.payload->'document' FROM resort_app.notifications n WHERE n.id = m.notification_id) AS document,
+               (SELECT n.payload->'flow' FROM resort_app.notifications n WHERE n.id = m.notification_id) AS flow
           FROM resort_app.whatsapp_messages m JOIN resort_app.whatsapp_conversations w ON w.id = m.conversation_id
          WHERE w.resort_id = :r AND w.wa_contact_e164 = :m
         UNION ALL
         SELECT m.id, m.direction, m.sender, m.message_text, m.message_type, m.template_name, m.delivery_status,
                m.provider_message_id, m.received_at,
-               (m.message_type = 'image' AND n.payload->>'upi_link' IS NOT NULL)
+               (m.message_type = 'image' AND n.payload->>'upi_link' IS NOT NULL), n.payload->'document', n.payload->'flow'
           FROM resort_app.whatsapp_messages m JOIN resort_app.notifications n ON n.id = m.notification_id
          WHERE m.conversation_id IS NULL AND n.payload->>'to' = :m
-         ORDER BY 1"""), {"r": resort.id, "m": mobile})]
+         ORDER BY 1"""), {"r": resort.id, "m": mobile})
+    out = []
+    for r in rows:
+        d = dict(r._mapping)
+        if d.get("document"):
+            d["media_token"] = media_token(d["id"])
+        out.append(d)
+    return out

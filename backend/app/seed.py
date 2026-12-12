@@ -268,6 +268,8 @@ EVENTS = {  # event code: description
     "REFUND_PROCESSED": "Refund processed", "LATE_PAYMENT_REFUND": "Late payment refunded automatically",
     "NO_SHOW": "Marked as a no-show", "BALANCE_REMINDER": "Balance due reminder", "BALANCE_OVERDUE": "Balance overdue",
     "FOOD_REMINDER": "Food selection reminder before the deadline", "PRE_ARRIVAL": "Pre-arrival information",
+    "BOOKING_RULES": "Rules and regulations (PDF) sent with the booking confirmation",
+    "STAY_BILL": "The bill of the stay (invoice PDF) sent at check-out",
 }
 BOT_DESCRIPTIONS = {
     "BOT_WELCOME": "Chatbot: greeting and what it can do", "BOT_HELP": "Chatbot: message not understood",
@@ -277,6 +279,7 @@ BOT_DESCRIPTIONS = {
     "BOT_NO_CANCEL": "Chatbot: cannot cancel (D-30)", "BOT_EXCEPTION": "Chatbot: no discounts, refunds or exceptions",
     "BOT_OPT_IN_CONFIRMED": "Chatbot: WhatsApp opt-in recorded", "BOT_OPT_OUT_CONFIRMED": "Chatbot: WhatsApp opt-out recorded",
     "BOT_NON_TEXT": "Chatbot: photo, voice or other non-text message",
+    "BOT_BOOKING_FORM": "Chatbot: sends the booking form (dates on a calendar, adults, children and ages)",
 }
 ARTICLES = [  # topic, keywords, approved answer (no prices: prices come only from the pricing engine)
     ("Check-in and check-out times", "check-in, check in, checkin, check-out, check out, checkout, arrival time, timing",

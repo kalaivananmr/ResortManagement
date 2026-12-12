@@ -106,6 +106,20 @@ copy failed is shown as failed.
 Copy the new release over `/opt/lakshmi-resort` (the settings in `/etc/lakshmi-resort` stay), then
 `sudo lakshmi update`. It makes a backup first and stops if the backup fails.
 
+## E. Connect WhatsApp (when the Meta account is ready, release 1.5.0 and later)
+
+1. In `/etc/lakshmi-resort/production.env` set `WHATSAPP_PROVIDER=meta`, `WHATSAPP_PHONE_NUMBER_ID`,
+   `WHATSAPP_ACCESS_TOKEN` (the permanent system-user token), `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` and
+   `WHATSAPP_BUSINESS_ACCOUNT_ID`, then `sudo lakshmi stop && sudo lakshmi start`.
+2. In the Meta app, set the webhook to `https://<the resort's address>/api/webhooks/whatsapp` with the same verify
+   token, and subscribe to `messages`. The address must be reachable from the internet over HTTPS.
+3. Publish the booking form once:
+   `sudo docker exec lakshmi-resort-prod-api-1 python -m app.whatsapp_flow publish`.
+   Put the printed id in `WHATSAPP_BOOKING_FLOW_ID` and `sudo lakshmi stop && sudo lakshmi start`. Until then the chatbot asks for the
+   dates and guests in text.
+4. In WhatsApp Manager create the message templates the resort uses outside the 24-hour window. Their names are
+   under Chatbot & messages; `booking_rules_v1` and `stay_bill_v1` need a document header (the PDFs).
+
 ## What runs by itself
 
 | When | What |

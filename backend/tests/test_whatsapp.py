@@ -88,12 +88,13 @@ def test_a16_17_a16_18_quote_comes_from_the_central_engines(client, R):
 def test_chatbot_asks_for_missing_details_and_children_ages(client, R):
     s = fresh(R, 1)
     mob = new_mobile()
+    # 12 Dec 2026: what is missing is asked with the booking form (test_cr_dec12); typed answers still count
     wa(client, mob, "Do you have rooms available?")
-    assert "your check-in date" in replies(mob)[-1] and "number of adults" in replies(mob)[-1]
+    assert "Booking form" in replies(mob)[-1]
     wa(client, mob, f"{s['check_in']} for 1 night")
-    assert "number of adults" in replies(mob)[-1] and "check-in" not in replies(mob)[-1]
+    assert "Booking form" in replies(mob)[-1]
     wa(client, mob, "2 adults and 1 child")
-    assert "age of each child" in replies(mob)[-1]
+    assert "Booking form" in replies(mob)[-1] and "their ages" in replies(mob)[-1]
     wa(client, mob, "the child is 8 years old")
     assert "is available" in replies(mob)[-1] or "are available" in replies(mob)[-1]
     assert "1 child (aged 8)" in replies(mob)[-1]
@@ -314,9 +315,9 @@ def test_a12_4_reminders_are_sent_once(client, R):
     from app.db import SessionLocal
     from app.services import reminders
     ref, _ = _booked(client, R, opt_in=True)
-    sql("UPDATE resort_app.booking_price_lines SET service_date = CURRENT_DATE + 1 WHERE booking_id = "
+    sql("UPDATE resort_app.booking_price_lines SET service_date = (now() AT TIME ZONE 'Asia/Kolkata')::date + 1 WHERE booking_id = "
         "(SELECT id FROM resort_app.bookings WHERE booking_reference = :r)", r=ref)
-    sql("UPDATE resort_app.bookings SET check_in = CURRENT_DATE + 1, check_out = CURRENT_DATE + 2 "
+    sql("UPDATE resort_app.bookings SET check_in = (now() AT TIME ZONE 'Asia/Kolkata')::date + 1, check_out = (now() AT TIME ZONE 'Asia/Kolkata')::date + 2 "
         "WHERE booking_reference = :r", r=ref)
     # The food deadline for a stay starting tomorrow is noon today (24 h before the 12:00 check-in); run the job as
     # at 11:00 today so the test does not depend on the time of day it runs.

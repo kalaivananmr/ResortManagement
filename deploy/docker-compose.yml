@@ -82,7 +82,7 @@ services:
   api:
     <<: *restart
     build: ../backend
-    image: lakshmi-resort/api:${APP_VERSION:-1.4.0}
+    image: lakshmi-resort/api:${APP_VERSION:-1.5.0}
     environment:
       APP_ENV: production
       ALLOW_SIMULATORS: ${ALLOW_SIMULATORS:-false}
@@ -116,6 +116,8 @@ services:
       WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
       WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
       WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      WHATSAPP_BUSINESS_ACCOUNT_ID: ${WHATSAPP_BUSINESS_ACCOUNT_ID:-}
+      WHATSAPP_BOOKING_FLOW_ID: ${WHATSAPP_BOOKING_FLOW_ID:-}
       API_WORKERS: ${API_WORKERS:-}
     depends_on:
       db: { condition: service_healthy }
@@ -127,7 +129,7 @@ services:
       args:
         VITE_API_URL: ""          # same address as the page
         VITE_OIDC_AUTHORITY: ""   # same address, under /auth
-    image: lakshmi-resort/web:${APP_VERSION:-1.4.0}
+    image: lakshmi-resort/web:${APP_VERSION:-1.5.0}
 
 volumes:
   dbdata:

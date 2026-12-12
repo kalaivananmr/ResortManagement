@@ -129,7 +129,7 @@ def test_cr8_corporate_booking_blocks_the_villa_and_sends_its_terms(client, h, R
         assert "no alcohol is allowed" in terms and "at least 10 and at most 60 persons" in terms
 
     # the front desk sees the group leave on the same day
-    sql("UPDATE resort_app.bookings SET check_in = CURRENT_DATE, check_out = CURRENT_DATE + 1, status = 'CHECKED_IN' "
+    sql("UPDATE resort_app.bookings SET check_in = (now() AT TIME ZONE 'Asia/Kolkata')::date, check_out = (now() AT TIME ZONE 'Asia/Kolkata')::date + 1, status = 'CHECKED_IN' "
         "WHERE booking_reference = :r", r=ref)
     try:
         fd = client.get("/api/staff/front-desk", headers=h["frontdesk1"]).json()

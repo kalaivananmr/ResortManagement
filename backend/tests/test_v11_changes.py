@@ -346,7 +346,7 @@ def test_cr4_03_expired_code_gives_no_discount(client, h, R):
     d = _gen(client, h, mobile, expires_on=str(resort_today())).json()      # last day = today: still valid
     s = fresh(R, 2)
     assert client.post("/api/quotes", json={**s, "promo_code": d["code"], "mobile": mobile}).status_code == 200
-    sql("UPDATE resort_app.discount_rules SET expires_on = CURRENT_DATE - 1 WHERE id = :i", i=d["id"])
+    sql("UPDATE resort_app.discount_rules SET expires_on = (now() AT TIME ZONE 'Asia/Kolkata')::date - 1 WHERE id = :i", i=d["id"])
     r = client.post("/api/quotes", json={**s, "promo_code": d["code"], "mobile": mobile})
     assert r.status_code == 422 and f"Promo code {d['code']} expired on" in r.text
     tok, _ = guest_token(client, mobile)

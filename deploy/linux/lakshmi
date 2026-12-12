@@ -213,6 +213,10 @@ WHATSAPP_PHONE_NUMBER_ID=
 WHATSAPP_ACCESS_TOKEN=
 WHATSAPP_APP_SECRET=
 WHATSAPP_VERIFY_TOKEN=
+# Booking form in WhatsApp: the business account id, and the id printed by
+# docker compose exec api python -m app.whatsapp_flow publish
+WHATSAPP_BUSINESS_ACCOUNT_ID=
+WHATSAPP_BOOKING_FLOW_ID=
 
 SMS_PROVIDER=dummy
 EMAIL_PROVIDER=dummy

@@ -101,7 +101,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Lakshmi Resort Booking Management API",
-    version="1.4.0",
+    version="1.5.0",
     description="Resort Booking Management System (spec v2.0, Phases 1-8, version 1.1 and the change requests of 4 Dec 2026).",
     lifespan=lifespan,
     # Production: no public API explorer (the endpoints are for the portal, not for browsing).

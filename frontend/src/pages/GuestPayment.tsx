@@ -27,6 +27,7 @@ function loadRazorpay(): Promise<void> {
 }
 
 export function PayPanel({ reference, token, total, advance }: { reference: string; token: string; total: number; advance: number }) {
+  const brand = useBranding()
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const payWith = async (option: 'ADVANCE' | 'FULL') => {
@@ -43,7 +44,7 @@ export function PayPanel({ reference, token, total, advance }: { reference: stri
       }
       await loadRazorpay()
       new window.Razorpay!({
-        key: c.key_id, order_id: c.order_id, amount: c.amount, currency: c.currency, name: 'Lakshmi Resort',
+        key: c.key_id, order_id: c.order_id, amount: c.amount, currency: c.currency, name: brand?.property_name ?? 'Booking',
         description: c.description, prefill: c.prefill,
         handler: async (resp: Record<string, string>) => {
           await api('/api/payments/razorpay/verify', { method: 'POST', headers: { 'X-Guest-Token': token }, body: JSON.stringify(resp) })

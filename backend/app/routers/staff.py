@@ -3,7 +3,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_resort, require_employee, require_permission
@@ -15,6 +15,7 @@ from app.models_booking import Booking, InventoryAllocation
 from app.models_payments import Invoice, Payment, PaymentLink
 from app.routers.booking import StayIn
 from app.services import config_service, holds, inventory, invoices, operations, payments, terms_service
+from app.services.audit import write_audit
 from app.services.otp import normalise_mobile
 from app.services.pricing import active_rooms, build_quote
 
@@ -220,7 +221,7 @@ def _staff_view(db: Session, b: Booking) -> dict:
             "cancellation_reason": b.cancellation_reason,
             "policy": (b.cancellation_policy_snapshot or {}),
             "guest_rows": _guest_rows(db, b), "deposit": _deposit(db, b),
-            "checked_in_at": b.checked_in_at, "checked_out_at": b.checked_out_at,
+            "checked_in_at": b.checked_in_at, "checked_out_at": b.checked_out_at, "bill_sent_at": b.bill_sent_at,
             "id_copies": operations.id_copies(db, b)}
 
 
@@ -354,9 +355,41 @@ def staff_receipt(reference: str, payment_id: int, db: Session = Depends(get_db)
 @router.post("/bookings/{reference}/invoice", status_code=201)
 def issue_invoice(reference: str, db: Session = Depends(get_db),
                   user: CurrentUser = Depends(require_permission("invoice.issue"))):
-    """D-27 (decided): the tax invoice is issued at check-out."""
-    inv = invoices.issue_invoice(db, get_resort(db), _booking(db, reference), user.user_id)
+    """D-27 (decided): the tax invoice is issued at check-out. Issued after check-out, it goes to the guest's
+    WhatsApp as a PDF, as at check-out (12 Dec 2026)."""
+    resort, b = get_resort(db), _booking(db, reference)
+    inv = invoices.issue_invoice(db, resort, b, user.user_id)
+    if b.status == "CHECKED_OUT":
+        invoices.send_bill(db, resort, b, inv)
     return invoices.document_view(inv)
+
+
+@router.post("/bookings/{reference}/send-bill")
+def send_bill(reference: str, db: Session = Depends(get_db),
+              user: CurrentUser = Depends(require_permission("invoice.issue"))):
+    """12 Dec 2026: send the bill (invoice PDF) to the guest's WhatsApp again."""
+    from app.services import messaging
+    from app.services.pdfs import latest_invoice
+    resort, b = get_resort(db), _booking(db, reference)
+    inv = latest_invoice(db, b.id)
+    if inv is None:
+        raise HTTPException(409, "No invoice has been issued for this booking yet")
+    nid = invoices.send_bill(db, resort, b, inv, resend=True)
+    if not nid:
+        raise HTTPException(409, "This booking has no mobile number")
+    status = db.execute(text("SELECT status, last_error FROM resort_app.notifications WHERE id = :i"), {"i": nid}).first()
+    write_audit(db, resort_id=resort.id, actor_user_id=user.user_id, entity_name="bookings",
+                entity_id=b.booking_reference, action="BILL_SENT_WHATSAPP", before=None,
+                after={"invoice": inv.document_number, "notification": nid})
+    if status.status == "SKIPPED_NO_CONSENT":
+        return {"queued": False, "message": "The guest has not agreed to WhatsApp messages, so the bill was not sent "
+                                            "on WhatsApp (it goes by email if the guest has one). Share it from the "
+                                            "invoice page instead."}
+    messaging.dispatch(db, limit=5, channel="WHATSAPP")
+    sent = db.execute(text("SELECT status, last_error FROM resort_app.notifications WHERE id = :i"), {"i": nid}).first()
+    if sent.status == "FAILED":
+        return {"queued": False, "message": f"WhatsApp did not accept the bill: {sent.last_error}"}
+    return {"queued": True, "message": f"Bill {inv.document_number} sent to the guest's WhatsApp."}
 
 
 @router.post("/invoices/{invoice_id}/print")

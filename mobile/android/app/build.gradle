@@ -11,7 +11,7 @@ plugins {
 
 def prop = { String name -> (project.findProperty(name) ?: '').toString().trim() }
 def serverUrl = prop('serverUrl').replaceAll('/+$', '')
-def appVersion = prop('appVersion') ?: '1.4.0'
+def appVersion = prop('appVersion') ?: '1.5.0'
 def appVersionCode = (prop('appVersionCode') ?: '1').toInteger()
 
 android {

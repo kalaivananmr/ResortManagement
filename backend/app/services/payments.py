@@ -227,7 +227,8 @@ def start_online_payment(db: Session, resort: Resort, booking: Booking, option: 
 # ---------------------------------------------------------------- payment links (A6.5, B8.12)
 
 def create_link(db: Session, resort: Resort, booking: Booking, *, purpose: str, option: str, via_whatsapp: bool,
-                via_email: bool, actor: int, expires_at: datetime | None = None) -> PaymentLink:
+                via_email: bool, actor: int, expires_at: datetime | None = None, notify: bool = True) -> PaymentLink:
+    """notify=False: the caller sends the link itself (12 Dec 2026: the chatbot sends it with the UPI QR code)."""
     if not (via_whatsapp or via_email):
         raise HTTPException(422, "Send the link by WhatsApp, email or both")
     cust = db.get(Customer, booking.customer_id)
@@ -261,7 +262,7 @@ def create_link(db: Session, resort: Resort, booking: Booking, *, purpose: str, 
             f"({booking.check_in:%d %b} to {booking.check_out:%d %b}) using this secure link: {link['short_url']} . "
             f"The link and your dates are held until {until}.")
     for channel, on, to in (("WHATSAPP", via_whatsapp, cust.mobile_e164), ("EMAIL", via_email, cust.email)):
-        if on:
+        if on and notify:
             messaging.queue(db, resort_id=resort.id, booking_id=booking.id, customer_id=cust.id,
                             event_code="PAYMENT_LINK", channel=channel, to=to, body=body,
                             subject=f"Payment link for booking {booking.booking_reference}",
@@ -414,11 +415,29 @@ def _confirm(db: Session, resort: Resort, booking: Booking, alloc: InventoryAllo
     db.flush()
     if booking.package_code == "CORPORATE":
         _confirm_corporate(db, resort, booking)
-        return
-    _notify(db, booking, "BOOKING_CONFIRMED",
-            f"{resort.name}: booking {booking.booking_reference} is confirmed for {booking.check_in:%d %b %Y} to "
-            f"{booking.check_out:%d %b %Y}. Total {fmt_inr(booking.total_amount)}.",
-            f"Booking {booking.booking_reference} confirmed", "CONFIRMED")
+    else:
+        _notify(db, booking, "BOOKING_CONFIRMED",
+                f"{resort.name}: booking {booking.booking_reference} is confirmed for {booking.check_in:%d %b %Y} to "
+                f"{booking.check_out:%d %b %Y}. Total {fmt_inr(booking.total_amount)}.",
+                f"Booking {booking.booking_reference} confirmed", "CONFIRMED")
+    send_rules(db, resort, booking)
+
+
+def send_rules(db: Session, resort: Resort, booking: Booking) -> int | None:
+    """12 Dec 2026: with the confirmation, the rules and regulations the guest accepted go to the guest's WhatsApp
+    as a PDF (same outbox, opt-in and 24-hour-window rules as every booking message)."""
+    cust = db.get(Customer, booking.customer_id)
+    if not cust or not cust.mobile_e164:
+        return None
+    when = (f"{booking.check_in:%d %b %Y}" if booking.package_code == "CORPORATE"
+            else f"{booking.check_in:%d %b} to {booking.check_out:%d %b %Y}")
+    return messaging.queue(
+        db, resort_id=resort.id, booking_id=booking.id, customer_id=cust.id, event_code="BOOKING_RULES",
+        channel="WHATSAPP", to=cust.mobile_e164, subject=f"Rules and regulations - booking {booking.booking_reference}",
+        body=f"{resort.name}: rules and regulations for your booking {booking.booking_reference} ({when}). "
+             f"Please read them before you arrive.",
+        dedupe_key=f"booking:{booking.id}:RULES:WHATSAPP", values=template_values(db, booking, cust),
+        extra={"document": {"kind": "rules", "booking_id": booking.id}})
 
 
 def _confirm_corporate(db: Session, resort: Resort, booking: Booking) -> None:

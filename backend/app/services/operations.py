@@ -329,6 +329,7 @@ def check_out(db: Session, resort: Resort, booking: Booking, deduction: Decimal,
     except HTTPException as exc:
         sp.rollback()
         inv_note = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+    bill = invoices.send_bill(db, resort, booking, inv) if inv else None     # 12 Dec 2026: the bill on WhatsApp
     write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="bookings", entity_id=booking.booking_reference,
                 action="CHECK_OUT", before={"status": "CHECKED_IN"},
                 after={"status": "CHECKED_OUT", "payment_state": state, "deposit_returned": returned,
@@ -336,7 +337,7 @@ def check_out(db: Session, resort: Resort, booking: Booking, deduction: Decimal,
     return {"status": booking.status, "payment_state": state, "amount_due": booking.amount_due,
             "deposit_returned": returned, "deduction": deduction if dep else None,
             "invoice": inv.document_number if inv else None, "invoice_id": inv.id if inv else None,
-            "invoice_note": inv_note}
+            "invoice_note": inv_note, "bill_queued": bool(bill)}
 
 
 # ---------------------------------------------------------------- no-show (D-21)

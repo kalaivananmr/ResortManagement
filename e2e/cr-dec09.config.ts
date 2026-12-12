@@ -5,6 +5,6 @@ import base from './playwright.config'
 export default defineConfig({
   ...base,
   globalSetup: undefined,
-  testMatch: /(14-cr-dec09|15-accounts|16-mobile-apps)\.spec\.ts/,
+  testMatch: /(14-cr-dec09|15-accounts|16-mobile-apps|17-cr-dec12)\.spec\.ts/,
   reporter: [['list']],
 })

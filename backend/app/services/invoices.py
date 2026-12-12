@@ -150,3 +150,27 @@ def document_view(inv: Invoice) -> dict:
 def for_booking(db: Session, booking: Booking) -> list[dict]:
     return [document_view(i) for i in db.scalars(select(Invoice).where(Invoice.booking_id == booking.id)
                                                  .order_by(Invoice.id))]
+
+
+def send_bill(db: Session, resort: Resort, booking: Booking, inv: Invoice, *, resend: bool = False) -> int | None:
+    """12 Dec 2026: the bill of the stay (the invoice as a PDF) with the stay details goes to the guest's WhatsApp
+    when the guest checks out. The booking is marked "bill sent" when WhatsApp accepts the message (dispatcher)."""
+    from app.services import messaging
+    from app.services.payments import template_values
+    from app.services.terms_service import fmt_inr
+    cust = db.get(Customer, booking.customer_id)
+    if not cust or not cust.mobile_e164:
+        return None
+    nights = (booking.check_out - booking.check_in).days
+    stay = (f"{booking.check_in:%d %b %Y}" if booking.package_code == "CORPORATE" else
+            f"{booking.check_in:%d %b} to {booking.check_out:%d %b %Y}, {nights} night{'s' if nights != 1 else ''}")
+    paid = booking.amount_paid - booking.amount_refunded
+    body = (f"{resort.name}: thank you for staying with us. Your bill for booking {booking.booking_reference} "
+            f"({stay}, {booking.guest_count} guests): invoice {inv.document_number}, total {fmt_inr(inv.total_amount)}, "
+            f"paid {fmt_inr(paid)}" + (f", balance due {fmt_inr(booking.amount_due)}." if booking.amount_due else "."))
+    key = f"booking:{booking.id}:BILL:{inv.id}" + (f":{datetime.now(timezone.utc):%Y%m%d%H%M%S%f}" if resend else "")
+    return messaging.queue(
+        db, resort_id=resort.id, booking_id=booking.id, customer_id=cust.id, event_code="STAY_BILL", channel="WHATSAPP",
+        to=cust.mobile_e164, subject=f"Invoice {inv.document_number}", body=body, dedupe_key=key + ":WHATSAPP",
+        values=template_values(db, booking, cust),
+        extra={"document": {"kind": "invoice", "invoice_id": inv.id, "booking_id": booking.id}})

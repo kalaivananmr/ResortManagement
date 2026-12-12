@@ -25,7 +25,7 @@ mobile\build-apks.ps1 -ServerUrl https://booking.example.in -IssueKeys
 mobile\build-apks.ps1 -ServerUrl https://booking.example.in -OwnerKey lrk_... -FrontDeskKey lrk_...
 ```
 
-* Output: `..\Lakshmi_Resort_Release\apk\LakshmiOwner-1.4.0.apk` and `LakshmiFrontDesk-1.4.0.apk`.
+* Output: `..\Lakshmi_Resort_Release\apk\LakshmiOwner-1.5.0.apk` and `LakshmiFrontDesk-1.5.0.apk`.
 * The **signing key** is made on the first build in `..\Lakshmi_Resort_Release\android-signing\` (`lakshmi-apps.jks` and its password). **Keep that folder and back it up.** Android installs an update only if it is signed with the same key. To build on another computer, copy the folder there and pass `-SigningDir`.
 * A new key switches off the app that has the old key straight away. Build the new APK and install it before you make the next key.
 * Leave out `-ServerUrl` and the app asks for the address the first time it opens.
@@ -46,7 +46,7 @@ The emulator (Android Studio's `Pixel_6`) reaches the development stack through 
 ```powershell
 adb reverse tcp:5180 tcp:5180; adb reverse tcp:8010 tcp:8010
 mobile\build-apks.ps1 -ServerUrl http://localhost:5180 -IssueKeys -OutDir ..\Lakshmi_Resort_Release\apk-test-this-pc
-adb install -r ..\Lakshmi_Resort_Release\apk-test-this-pc\LakshmiFrontDesk-1.4.0.apk
+adb install -r ..\Lakshmi_Resort_Release\apk-test-this-pc\LakshmiFrontDesk-1.5.0.apk
 ```
 
 Keys belong to one server. APKs built against this computer's development database do not work with the production server.

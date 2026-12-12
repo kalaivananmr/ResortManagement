@@ -109,7 +109,7 @@ def send(db: Session, resort: Resort, b: Booking, amount: Decimal | None, actor:
 
 
 def _record(db: Session, resort: Resort, b: Booking, to: str, event: str, body: str, msg_id: str,
-            upi: str | None, actor: int) -> None:
+            upi: str | None, actor: int, sender: str = "STAFF") -> None:
     """Record a message sent to the guest: in the notification log (with the UPI link, so the WhatsApp simulator
     can show the QR picture) and in the guest's WhatsApp conversation, if there is one."""
     nid = db.execute(text(
@@ -124,12 +124,13 @@ def _record(db: Session, resort: Resort, b: Booking, to: str, event: str, body: 
     db.execute(text(
         "INSERT INTO resort_app.whatsapp_messages (enquiry_id, conversation_id, provider_message_id, direction, "
         "message_type, message_text, delivery_status, sender, sent_by_user_id, notification_id) "
-        "VALUES (:e, :c, :m, 'OUTBOUND', :t, :x, 'SENT', 'STAFF', :u, :n)"),
+        "VALUES (:e, :c, :m, 'OUTBOUND', :t, :x, 'SENT', :s, :u, :n)"),
         {"e": conv.enquiry_id if conv else None, "c": conv.id if conv else None, "m": msg_id,
-         "t": "image" if upi else "text", "x": body, "u": actor, "n": nid})
+         "t": "image" if upi else "text", "x": body, "s": sender, "u": None if sender == "BOT" else actor, "n": nid})
 
 
-def share_payment(db: Session, resort: Resort, b: Booking, actor: int) -> dict:
+def share_payment(db: Session, resort: Resort, b: Booking, actor: int, *, intro: str | None = None,
+                  sender: str = "STAFF") -> dict:
     """9 Dec 2026: after a booking is held, staff share the way to pay on the guest's WhatsApp in one message:
     the secure payment link (if one is open) and the UPI QR code (if the resort has a UPI ID).
 
@@ -169,11 +170,11 @@ def share_payment(db: Session, resort: Resort, b: Booking, actor: int) -> dict:
     if not (link and link.short_url) and not upi_url:
         raise HTTPException(409, "There is no open payment link and no UPI ID is set (Resort configuration > "
                                  "Property details), so there is nothing to share")
-    body = "\n".join(lines)
-    sender = messaging.whatsapp_sender()
-    msg_id = (sender.send_image(to, qr_png(upi_url), body, f"upi-{b.booking_reference}.png") if upi_url
-              else sender.send_text(to, body))
-    _record(db, resort, b, to, "PAYMENT_SHARE", body, msg_id, upi_url, actor)
+    body = "\n".join(([intro, ""] if intro else []) + lines)      # 12 Dec 2026: the chatbot's reservation note
+    wa = messaging.whatsapp_sender()
+    msg_id = (wa.send_image(to, qr_png(upi_url), body, f"upi-{b.booking_reference}.png") if upi_url
+              else wa.send_text(to, body))
+    _record(db, resort, b, to, "PAYMENT_SHARE", body, msg_id, upi_url, actor, sender)
     write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="bookings", entity_id=b.booking_reference,
                 action="PAYMENT_SHARED_WHATSAPP", before=None,
                 after={"amount": str(amount), "to": to, "link": link.short_url if link else None,

@@ -42,7 +42,7 @@ def booked(client, R, option="FULL", stay=None):
 def arrive(ref: str, ci_offset: int = -1) -> None:
     """Test time travel: the stay starts `ci_offset` days from today (default: started yesterday). Price lines,
     payment due dates and the booking's next due date move by the same amount."""
-    shift = scalar("SELECT (CURRENT_DATE + CAST(:o AS int)) - check_in FROM resort_app.bookings WHERE booking_reference = :r",
+    shift = scalar("SELECT ((now() AT TIME ZONE 'Asia/Kolkata')::date + CAST(:o AS int)) - check_in FROM resort_app.bookings WHERE booking_reference = :r",
                    o=ci_offset, r=ref)
     bid = scalar("SELECT id FROM resort_app.bookings WHERE booking_reference = :r", r=ref)
     sql("UPDATE resort_app.booking_price_lines SET service_date = service_date + :s WHERE booking_id = :b", s=shift, b=bid)
@@ -337,7 +337,7 @@ def test_a11_enquiry_quote_follow_up_and_conversion(client, h, R):
 def test_a21_reports_with_csv_and_role_rules(client, h, R):
     ref = booked(client, R, "ADVANCE")
     arrive(ref, 0)
-    today = scalar("SELECT CURRENT_DATE")
+    today = scalar("SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date")
     q = {"start": str(today - timedelta(days=1)), "end": str(today + timedelta(days=2))}
     ad = client.get("/api/reports/arrivals-departures", headers=h["frontdesk1"], params=q).json()
     assert any(r[2] == ref and r[0] == "Arrival" for r in ad["rows"])

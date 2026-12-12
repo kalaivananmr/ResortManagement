@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { fmtDate } from '../booking'
 import { ErrorPanel, Page, fmtDateTime, inr, useApi, useBranding } from '../ui'
+import { ApiError, send } from '../api'
 import { billText, openWhatsApp, type BillLine } from '../share'
 import { PaymentPanel, stateBadge, type Doc, type PaymentDetail } from './StaffPayments'
 import { AmendmentList, CancelPanel, DateChangePanel } from './Changes'
@@ -16,6 +17,7 @@ type Row = {
   total_amount: number; customer: string; mobile: string; mobile_verified: boolean; rooms: string
   hold_expires_at: string | null; allocation_status: string; created_by: string | null; created_at: string; payment_state: string
   package_code: string | null
+  bill_sent_at?: string | null
 }
 type Activity = { customer: string; mobile: string; expired_holds: number; active_holds: number; holds_total: number; last_hold_at: string }
 
@@ -42,7 +44,7 @@ export function BookingList() {
             {data?.map((b) => (
               <tr key={b.reference}>
                 <td><Link to={`/bookings/${b.reference}`}>{b.reference}</Link></td>
-                <td>{statusBadge(b.status)}</td><td>{stateBadge(b.payment_state)}</td><td>{b.rooms}</td>
+                <td>{statusBadge(b.status)}{b.bill_sent_at && <><br /><span className="badge ok" data-testid={`bill-sent-${b.reference}`}>Bill sent</span></>}</td><td>{stateBadge(b.payment_state)}</td><td>{b.rooms}</td>
                 <td>{b.package_code === 'CORPORATE' ? <>{fmtDate(b.check_in)}<br /><small>Corporate day outing</small></> : <>{fmtDate(b.check_in)} → {fmtDate(b.check_out)}</>}</td><td>{b.guest_count}</td><td>{inr(b.total_amount)}</td>
                 <td>{b.customer}<br /><small>{b.mobile} {b.mobile_verified ? '✓ verified' : 'not verified'}</small></td>
                 <td>{b.channel}</td><td>{b.created_by ?? 'guest (web)'}</td>
@@ -87,11 +89,22 @@ type Detail = {
   policy: { policy_name?: string }
   package: string | null
   outing: { date: string; start: string; end: string; persons: number } | null
+  bill_sent_at: string | null
 }
 
 /** 10 Dec 2026: send the guest the bill (or only the food bill) on WhatsApp, ready to send from the desk's phone. */
-function ShareBill({ data }: { data: Detail }) {
+function ShareBill({ data, reload }: { data: Detail; reload: () => void }) {
   const brand = useBranding()
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const invoice = data.documents.find((d) => d.type === 'INVOICE')
+  // 12 Dec 2026: the bill (invoice PDF) goes to the guest's WhatsApp at check-out; it can be sent again from here
+  const sendPdf = async () => {
+    setMsg(null)
+    try {
+      const r = await send<{ queued: boolean; message: string }>('POST', `/api/staff/bookings/${data.reference}/send-bill`, {})
+      setMsg({ ok: r.queued, text: r.message }); reload()
+    } catch (e) { setMsg({ ok: false, text: (e as ApiError).message }) }
+  }
   const lines = data.price.lines as unknown as BillLine[]
   const hasFood = lines.some((l) => l.line_type === 'FOOD')
   if (!['CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT'].includes(data.status)) return null
@@ -100,10 +113,15 @@ function ShareBill({ data }: { data: Detail }) {
     checkIn: data.check_in, checkOut: data.check_out, lines, total: data.price.total,
     paid: data.payment_detail.amount_paid, due: data.payment_detail.amount_due, foodOnly }))
   return (
-    <div className="action-row" data-testid="share-bill">
-      <button className="secondary" data-testid="share-bill-wa" onClick={() => share(false)}>Share bill on WhatsApp</button>
-      {hasFood && <button className="secondary" data-testid="share-food-wa" onClick={() => share(true)}>Share food bill on WhatsApp</button>}
-    </div>
+    <>
+      <div className="action-row" data-testid="share-bill">
+        {data.bill_sent_at && <span className="badge ok" data-testid="bill-sent" title="The bill (invoice PDF) went to the guest's WhatsApp">Bill sent {fmtDateTime(data.bill_sent_at)}</span>}
+        {data.status === 'CHECKED_OUT' && invoice && <button className="secondary" data-testid="send-bill-pdf" onClick={sendPdf}>{data.bill_sent_at ? 'Send bill PDF again' : 'Send bill PDF on WhatsApp'}</button>}
+        <button className="secondary" data-testid="share-bill-wa" onClick={() => share(false)}>Share bill on WhatsApp</button>
+        {hasFood && <button className="secondary" data-testid="share-food-wa" onClick={() => share(true)}>Share food bill on WhatsApp</button>}
+      </div>
+      {msg && <div className={`banner ${msg.ok ? 'ok' : 'warn'}`} data-testid="send-bill-message">{msg.text}</div>}
+    </>
   )
 }
 
@@ -141,7 +159,7 @@ export function BookingDetail() {
             <tr className="total"><td colSpan={4}>Total</td><td className="num">{inr(p.total)}</td><td /></tr>
           </tfoot>
         </table>
-        <ShareBill data={data} />
+        <ShareBill data={data} reload={reload} />
       </div>
       {data.status === 'CANCELLED' && <div className="banner warn" data-testid="cancelled-banner">Cancelled {data.cancelled_by === 'RESORT' ? 'by the resort' : 'at the guest\'s request'}: {data.cancellation_reason}</div>}
       <PaymentPanel reference={data.reference} status={data.status} pd={data.payment_detail} docs={data.documents} checkOut={data.check_out} reload={reload} />

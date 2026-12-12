@@ -70,7 +70,8 @@ PHASE2_COLUMNS = {
     "bookings": {"whole_resort", "rounding_adjustment", "price_list_as_of", "customer_mobile_verified",
                  "discount_rule_id", "discount_code", "manual_discount_percent", "manual_discount_reason",
                  "discount_by_user_id",
-                 "package_code"},   # 8 Dec 2026 CR-8 corporate package (migration 0017)
+                 "package_code",    # 8 Dec 2026 CR-8 corporate package (migration 0017)
+                 "bill_sent_at"},   # 12 Dec 2026 bill sent on WhatsApp (migration 0024)
     "booking_price_lines": {"room_id", "tax_detail", "amendment_id", "discount_amount"},
     "enquiries": {"booking_id", "request_type", "adults", "child_ages", "room_ids", "whole_resort",
                   "food_requirements", "availability_result", "quoted_total", "quoted_at", "follow_up_at", "remarks"},

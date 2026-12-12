@@ -30,7 +30,7 @@ export function useBranding(): Branding | null {
   const [b, setB] = useState<Branding | null>(null)
   useEffect(() => {
     brandingPromise ??= get<Branding>('/api/branding')
-    brandingPromise.then(setB).catch(() => { brandingPromise = null })
+    brandingPromise.then((x) => { setB(x); if (x?.property_name) document.title = x.property_name }).catch(() => { brandingPromise = null })
   }, [])
   return b
 }
