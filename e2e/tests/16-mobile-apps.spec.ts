@@ -16,7 +16,7 @@ const issue = (app: string) =>
 async function asApp(page: Page, app: 'OWNER' | 'FRONT_DESK', key: string) {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.addInitScript(([k, a]) => {
-    (window as unknown as { LakshmiApp: object }).LakshmiApp = { key: () => k, appType: () => a, version: () => '1.5.0' }
+    (window as unknown as { LakshmiApp: object }).LakshmiApp = { key: () => k, appType: () => a, version: () => '1.6.0' }
   }, [key, app])
   await page.goto('/')
 }

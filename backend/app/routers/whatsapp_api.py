@@ -210,6 +210,58 @@ def sim_form(body: SimForm):
     return sim_open(SimPhone(mobile=mobile))
 
 
+class SimImage(BaseModel):
+    mobile: str = Field(min_length=8, max_length=20)
+    name: str = Field(default="WhatsApp guest", max_length=80)
+    data: str = Field(min_length=4, max_length=14_000_000)        # base64 picture
+    mime_type: str = Field(default="image/png", max_length=40)
+    caption: str | None = Field(default=None, max_length=500)
+
+
+@sim.post("/image")
+def sim_image(body: SimImage):
+    """12 Dec 2026: the simulated phone sends a picture (the UPI payment screenshot)."""
+    _sim_on()
+    mobile = normalise_mobile(body.mobile)
+    raw = whatsapp.sim_image_payload(mobile, body.name, body.data, body.mime_type, body.caption)
+    process(raw, whatsapp.signature(raw))
+    return sim_open(SimPhone(mobile=mobile))
+
+
+class SimButton(BaseModel):
+    mobile: str = Field(min_length=8, max_length=20)
+    name: str = Field(default="WhatsApp guest", max_length=80)
+    id: str = Field(min_length=1, max_length=256)
+    title: str = Field(min_length=1, max_length=20)
+
+
+@sim.post("/button")
+def sim_button(body: SimButton):
+    """12 Dec 2026: a reply button tapped on the simulated phone (Yes / No on the payment check)."""
+    _sim_on()
+    mobile = normalise_mobile(body.mobile)
+    raw = whatsapp.sim_button_payload(mobile, body.name, body.id, body.title)
+    process(raw, whatsapp.signature(raw))
+    return sim_open(SimPhone(mobile=mobile))
+
+
+@sim.get("/proof/{proof_id}")
+def sim_proof(proof_id: int, t: str = Query(default="")):
+    """The payment screenshot, as the simulated phones show it (guest and resort), opened with the thread's token."""
+    _sim_on()
+    import hmac as _hmac
+    from fastapi import Response
+    from sqlalchemy import text as sql_text
+    if not _hmac.compare_digest(t, whatsapp.proof_token(proof_id)):
+        raise HTTPException(404, "No picture")
+    with SessionLocal() as db:
+        row = db.execute(sql_text("SELECT content, mime_type FROM resort_app.payment_proofs WHERE id = :i"),
+                         {"i": proof_id}).first()
+    if row is None:
+        raise HTTPException(404, "No picture")
+    return Response(bytes(row.content), media_type=row.mime_type, headers={"Cache-Control": "no-store"})
+
+
 @sim.post("/open")
 def sim_open(body: SimPhone):
     """The simulated phone opens the chat: messages sent to it are reported delivered and read."""

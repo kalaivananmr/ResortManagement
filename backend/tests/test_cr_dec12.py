@@ -47,7 +47,8 @@ def test_booking_request_gets_the_form_and_the_form_gets_a_quote(client, R):
                  child_ages="9, 4")
     inbound = [m for m in msgs if m["direction"] == "INBOUND"][-1]
     assert inbound["message_type"] == "form" and "children 2" in inbound["message_text"]
-    reply = msgs[-1]["message_text"]
+    assert msgs[-1]["document"] == {"kind": "house_rules", "resort_id": msgs[-1]["document"]["resort_id"]}
+    reply = msgs[-2]["message_text"]                       # the quote, then the house rules PDF
     assert "available" in reply and "2 nights" in reply and "2 children (aged 9, 4)" in reply and "Price:" in reply
     e = sql("SELECT e.requested_check_in, e.adults, e.child_ages, e.enquiry_status FROM resort_app.enquiries e JOIN "
             "resort_app.whatsapp_conversations w ON w.enquiry_id = e.id WHERE w.wa_contact_e164 = :m", m=mob).first()
@@ -77,7 +78,7 @@ def test_form_dates_as_milliseconds_and_typed_details_still_work(client, R):
     s = fresh_whole(1)
     mob = new_mobile()
     wa(client, mob, f"{s['check_in']} to {s['check_out']} for 2 adults")       # everything typed: no form needed
-    assert _out(mob)[-1][0] == "text" and "available" in _out(mob)[-1][1]
+    assert _out(mob)[-2][0] == "text" and "available" in _out(mob)[-2][1] and _out(mob)[-1][0] == "document"
 
 
 # ---------------------------------------------------------------- rules PDF with the confirmation
@@ -161,8 +162,14 @@ def test_yes_after_a_quote_reserves_the_dates_and_sends_the_payment_details(clie
     s = fresh_whole(2)
     mob = new_mobile()
     wa(client, mob, f"{s['check_in']} to {s['check_out']} for 2 adults", name="Reserve Guest")
-    quote = _out(mob)[-1][1]
-    assert "Reply YES to reserve these dates now" in quote and "/house-rules" in quote
+    (*_, (qkind, quote), (dkind, dtext)) = _out(mob)
+    assert "Reply YES to reserve these dates now" in quote and "house rules (the PDF below)" in quote
+    assert dkind == "document" and dtext == "Booking terms and house rules"      # the house rules PDF, not a link
+    from app.db import SessionLocal
+    with SessionLocal() as db:
+        pdf, name = pdfs.build(db, {"kind": "house_rules",
+                                    "resort_id": scalar("SELECT id FROM resort_app.resorts LIMIT 1")})
+    assert pdf[:5] == b"%PDF-" and name == "House-rules.pdf"
     wa(client, mob, "yes")
     b = sql("SELECT b.booking_reference, b.status::text, b.booking_channel::text, b.customer_mobile_verified, "
             "b.total_amount, u.display_name FROM resort_app.bookings b JOIN resort_app.customers c ON c.id = "
@@ -201,3 +208,4 @@ def test_yes_cannot_reserve_dates_taken_meanwhile(client, R):
     assert _out(other)[-1][1].startswith("Reserved!")
     wa(client, mob, "YES")
     assert _out(mob)[-1][1].startswith("Sorry, I could not reserve these dates")
+

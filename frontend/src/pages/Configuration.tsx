@@ -364,7 +364,7 @@ function CatList({ kind, title, rows, onAdd, onRemove }: { kind: string; title: 
 
 type Upi = { upi_id: string; label: string | null }
 type ResortMaster = { name: string; timezone: string; legal_name: string | null; gstin: string | null; billing_address: string | null
-  state_name: string | null; invoice_prefix: string; upi_ids: Upi[]; property_type: string }
+  state_name: string | null; invoice_prefix: string; upi_ids: Upi[]; property_type: string; payment_check_mobile: string | null }
 const MAX_UPI = 9
 
 /** CR-3 (1 Dec 2026): property name, address, GST and up to 9 UPI IDs. D-27: GST details print on tax invoices;
@@ -393,6 +393,7 @@ function PropertyDetails() {
         {field('gstin', 'GSTIN', '15 characters, e.g. 33ABCDE1234F1Z5')}
         {field('state_name', 'State')}
         {field('invoice_prefix', 'Invoice number prefix', 'Up to 4 letters/digits, e.g. LR → LR/26-27/000001')}
+        {field('payment_check_mobile', 'Payment check WhatsApp number', 'The resort\'s own mobile (not the WhatsApp Business number). When a guest pays the UPI QR code and sends the screenshot, this number is asked "Payment received? Yes / No"; Yes confirms the booking. Leave empty to verify only on the Offline payments page.')}
       </div>
       <h3 style={{ marginTop: 18 }}>UPI IDs <small>({f.upi_ids.length} of {MAX_UPI})</small></h3>
       <table className="compact" data-testid="upi-table">
@@ -417,7 +418,7 @@ function PropertyDetails() {
       <button style={{ marginTop: 14 }} data-testid="biz-save" onClick={async () => {
         setMsg(null)
         try {
-          await send('PUT', '/api/admin/resort', { ...f, upi_ids: f.upi_ids.filter((u) => u.upi_id) })
+          await send('PUT', '/api/admin/resort', { ...f, upi_ids: f.upi_ids.filter((u) => u.upi_id), payment_check_mobile: f.payment_check_mobile ?? '' })
           setMsg({ ok: true, text: 'Property details saved.' }); reload()
         } catch (e) { setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` }) }
       }}>Save property details</button>

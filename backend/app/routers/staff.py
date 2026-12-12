@@ -321,10 +321,26 @@ def pending_offline(db: Session = Depends(get_db),
     from sqlalchemy import text as sa_text
     rows = db.execute(sa_text(
         "SELECT p.id, p.amount, p.method::text AS method, p.offline_reference, p.created_at, b.booking_reference, "
-        "u.display_name AS recorded_by, p.recorded_by_user_id FROM resort_app.payments p "
+        "u.display_name AS recorded_by, p.recorded_by_user_id, b.package_code, "
+        "(SELECT max(f.id) FROM resort_app.payment_proofs f WHERE f.payment_id = p.id) AS proof_id, "
+        "(SELECT f.read_amount FROM resort_app.payment_proofs f WHERE f.payment_id = p.id ORDER BY f.id DESC LIMIT 1) "
+        "AS proof_amount FROM resort_app.payments p "
         "JOIN resort_app.bookings b ON b.id = p.booking_id LEFT JOIN resort_app.users u ON u.id = p.recorded_by_user_id "
         "WHERE p.is_offline AND p.status = 'PENDING' ORDER BY p.id"))
     return [dict(r._mapping) for r in rows]
+
+
+@router.get("/payment-proofs/{proof_id}")
+def payment_proof(proof_id: int, db: Session = Depends(get_db),
+                  _: CurrentUser = Depends(require_permission("payment.verify_offline"))):
+    """12 Dec 2026: the payment screenshot a guest sent on WhatsApp."""
+    from fastapi import Response
+    from sqlalchemy import text as sa_text
+    row = db.execute(sa_text("SELECT content, mime_type FROM resort_app.payment_proofs WHERE id = :i"),
+                     {"i": proof_id}).first()
+    if row is None:
+        raise HTTPException(404, "Screenshot not found")
+    return Response(bytes(row.content), media_type=row.mime_type, headers={"Cache-Control": "no-store"})
 
 
 class VerifyIn(BaseModel):

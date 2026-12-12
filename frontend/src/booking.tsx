@@ -1,6 +1,7 @@
 // Shared booking UI: stay form (dates, guests; always the whole villa) and the itemised price breakdown (A9.2).
 import { useEffect, useRef, useState } from 'react'
 import { get } from './api'
+import { AvailabilityPicker } from './availability'
 import { inr, useBranding } from './ui'
 
 export type Room = { id: number; code: string; name: string; max_guests: number; standard_guest_count: number | null
@@ -169,6 +170,8 @@ export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s
               onChange={(e) => set({ adults: Number(e.target.value) })} />
           </label>
         </div>
+        <AvailabilityPicker single checkIn={value.check_in} checkOut={addDays(value.check_in, 1)} testId="pick"
+          onPick={(ci) => set({ check_in: ci, check_out: addDays(ci, 1) })} />
         <p className="subtitle" data-testid="corporate-info">
           The whole {property} for your group from {fmtTime(corp.start)} to {fmtTime(corp.end)} (no overnight stay) ·
           {' '}{corp.min_persons}–{corp.max_persons} persons · {inr(corp.rate_per_person)} per person including food, plus taxes ·
@@ -201,6 +204,8 @@ export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s
             testPrefix="child-age" noun="Child" addLabel="+ Add child" />
         </div>
       </div>
+      <AvailabilityPicker checkIn={value.check_in} checkOut={value.check_out} allowPartly={!value.whole_resort} testId="pick"
+        onPick={(check_in, check_out) => set({ check_in, check_out })} />
       <div className="room-picker" data-testid="room-picker">
         <button type="button" data-testid="pick-whole" className={`room-chip ${value.whole_resort ? 'on' : ''}`}
           onClick={() => { if (!wholeOnly) set({ whole_resort: !value.whole_resort, room_ids: [] }) }} aria-pressed={value.whole_resort}>

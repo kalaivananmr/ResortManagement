@@ -15,16 +15,16 @@ import hmac
 import json
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import Resort
-from app.services import chatbot, holds, messaging
+from app.services import chatbot, holds, messaging, payment_check
 from app.services.audit import write_audit
 from app.services.config_service import effective_config
 from app.services.otp import normalise_mobile
@@ -91,19 +91,37 @@ def inbound(db: Session, resort: Resort, m: dict, name: str | None) -> int | Non
     kind = m.get("type", "text")
     body = (m.get("text") or {}).get("body") if kind == "text" else None
     form = None     # 12 Dec 2026: the booking form, sent back from WhatsApp as an "nfm_reply"
-    if kind == "interactive" and (m.get("interactive") or {}).get("type") == "nfm_reply":
+    button = None   # 12 Dec 2026: a reply button (the resort answering the payment check)
+    inter = m.get("interactive") or {}
+    if kind == "interactive" and inter.get("type") == "button_reply":
+        button = (inter.get("button_reply") or {}).get("id")
+        body = (inter.get("button_reply") or {}).get("title")
+    elif kind == "button":       # a quick-reply button of a template
+        button, body = (m.get("button") or {}).get("payload"), (m.get("button") or {}).get("text")
+    image = m.get("image") if kind == "image" else None
+    if kind == "interactive" and inter.get("type") == "nfm_reply":
         try:
             form = json.loads((m["interactive"].get("nfm_reply") or {}).get("response_json") or "{}")
         except (TypeError, ValueError):
             form = {}
         kind = "form"
-    shown = chatbot.form_summary(form) if form is not None else body if body is not None else f"[{kind}]"
+    shown = (chatbot.form_summary(form) if form is not None else body if body is not None
+             else ("[Payment screenshot]" + (f" {image.get('caption')}" if image.get("caption") else "")) if image
+             else f"[{kind}]")
     db.execute(text("INSERT INTO resort_app.whatsapp_messages (enquiry_id, conversation_id, provider_message_id, "
                     "direction, message_type, message_text, delivery_status, sender) VALUES (:e, :c, :m, 'INBOUND', :t, "
                     ":x, 'RECEIVED', 'CUSTOMER')"),
                {"e": conv.enquiry_id, "c": conv.id, "m": mid, "t": kind, "x": shown})
     db.execute(text("UPDATE resort_app.whatsapp_conversations SET last_inbound_at = now(), updated_at = now() "
                     "WHERE id = :i"), {"i": conv.id})
+    if button and payment_check.is_answer(button):     # the resort's WhatsApp answered "payment received?"
+        _reply(db, resort, conv, mid, [payment_check.answer(db, resort, mobile, button)])
+        return conv.id
+    if image is not None:                              # a payment screenshot, whoever has the conversation
+        replies = _payment_screenshot(db, resort, conv, image)
+        if replies is not None:
+            _reply(db, resort, conv, mid, replies)
+            return conv.id
     cfg = effective_config(db, resort.id)
     if conv.state != "BOT":
         return conv.id                                 # with staff: no automatic reply
@@ -125,6 +143,8 @@ def inbound(db: Session, resort: Resort, m: dict, name: str | None) -> int | Non
         _record_enquiry(db, conv.enquiry_id, out.enquiry)
     if out.reserve:
         out.replies.extend(_reserve(db, resort, conv, out.reserve))
+    if out.upi_ref:
+        out.replies.extend(_upi_reference(db, resort, conv, out.upi_ref))
     replies = list(out.replies)
     if out.handover:
         replies.append(_handover(db, resort, conv, out.handover, send=False))
@@ -134,6 +154,11 @@ def inbound(db: Session, resort: Resort, m: dict, name: str | None) -> int | Non
         _reply_form(db, resort, conv, mid, intro)
     else:
         _reply(db, resort, conv, mid, replies)
+    for n, doc in enumerate(out.documents or []):     # after the text it belongs to
+        messaging.queue(db, resort_id=resort.id, event_code="CHATBOT_REPLY", channel="WHATSAPP",
+                        to=conv.wa_contact_e164, body="Booking terms and house rules",
+                        dedupe_key=f"wa:{conv.id}:{mid or uuid.uuid4().hex}:doc{n}", customer_id=conv.customer_id,
+                        extra={"document": doc})
     return conv.id
 
 
@@ -184,10 +209,11 @@ def _reserve(db: Session, resort: Resort, conv, offer: dict) -> list[str]:
             return [f"Your booking {b.booking_reference} is already {b.status.replace('_', ' ').lower()}."]
         b.customer_mobile_verified = True
         alloc = db.get(InventoryAllocation, b.inventory_allocation_id)
-        if cfg.payment_link_validity_minutes:
+        if cfg.payment_link_validity_minutes:     # time to pay
             alloc.hold_expires_at = now() + timedelta(minutes=cfg.payment_link_validity_minutes)
-            payments.create_link(db, resort, b, purpose="BOOKING", option="ADVANCE", via_whatsapp=True,
-                                 via_email=False, actor=actor, expires_at=alloc.hold_expires_at, notify=False)
+            if not resort.upi_ids:    # 12 Dec 2026: with a UPI ID the guest pays the villa's UPI ID by the QR only
+                payments.create_link(db, resort, b, purpose="BOOKING", option="ADVANCE", via_whatsapp=True,
+                                     via_email=False, actor=actor, expires_at=alloc.hold_expires_at, notify=False)
         db.execute(text("UPDATE resort_app.enquiries SET booking_id = :b, enquiry_status = 'CONVERTED', "
                         "updated_at = now() WHERE id = :e AND booking_id IS NULL"),
                    {"b": b.id, "e": conv.enquiry_id})
@@ -209,6 +235,135 @@ def _reserve(db: Session, resort: Resort, conv, offer: dict) -> list[str]:
         return []
     except HTTPException:     # no payment link and no UPI ID set: the team sends the payment details
         return [intro.replace("Pay the amount below to confirm it", "Our team will send you how to pay")]
+
+
+UPI_CLAIM_HOLD_HOURS = 24      # dates stay held this long while the resort checks a UPI payment the guest reported
+
+
+def _payable_booking(db: Session, resort: Resort, conv):
+    """The guest's booking waiting for payment: a held booking first, then one with a balance due."""
+    from app.models_booking import Booking
+    from app.services import upi_qr
+    b = db.scalar(select(Booking).where(Booking.customer_id == conv.customer_id, Booking.resort_id == resort.id,
+                                        Booking.status.in_(upi_qr.PAYABLE))
+                  .order_by((Booking.status == "PENDING_PAYMENT").desc(), Booking.id.desc()).limit(1))
+    if not b or (b.status != "PENDING_PAYMENT" and (b.amount_due or 0) <= 0):
+        return None
+    return b
+
+
+def _payment_screenshot(db: Session, resort: Resort, conv, image: dict) -> list[str] | None:
+    """12 Dec 2026: the guest sent a picture. With a booking waiting for payment it is the UPI payment screenshot:
+    keep it, read the UPI reference and the amount from it, and record the payment for the resort to check.
+    None: not a payment (no booking waiting for payment), so the usual reply applies."""
+    import base64
+    from app.services import upi_proof
+    b = _payable_booking(db, resort, conv)
+    if b is None:
+        return None
+    try:
+        if image.get("sim_data") is not None and simulator_enabled():
+            content, mime = base64.b64decode(image["sim_data"]), image.get("mime_type") or "image/png"
+        else:  # pragma: no cover - the real WhatsApp connection
+            content, mime = messaging.whatsapp_sender().download_media(image["id"])
+        mime = upi_proof.check_image(content, image.get("mime_type") or mime)
+    except Exception as e:   # noqa: BLE001
+        return [f"Sorry, I could not open that picture ({e}). Please send the payment screenshot again, or type "
+                f"the 12-digit UPI reference number."]
+    reading = upi_proof.read(content)
+    caption_ref = chatbot.upi_reference((image.get("caption") or "").lower())
+    ref = caption_ref or reading.reference
+    proof_id = db.execute(text(
+        "INSERT INTO resort_app.payment_proofs (resort_id, booking_id, conversation_id, provider_media_id, mime_type, "
+        "content, read_reference, read_amount, ocr_text) VALUES (:r, :b, :c, :m, :t, :x, :ref, :amt, :o) RETURNING id"),
+        {"r": resort.id, "b": b.id, "c": conv.id, "m": image.get("id"), "t": mime, "x": content, "ref": ref,
+         "amt": reading.amount, "o": reading.text[:4000] or None}).scalar()
+    messaging.record_consent(db, conv.customer_id, True, "WHATSAPP")    # the confirmation is to come here
+    return _payment_claim(db, resort, conv, b, ref, proof_id)
+
+
+def _upi_reference(db: Session, resort: Resort, conv, ref: str) -> list[str]:
+    """The guest typed the UPI reference (after paying by the QR code)."""
+    from app.models_payments import Payment
+    from app.models_booking import Booking
+    dup = db.scalar(select(Payment).where(Payment.is_offline.is_(True), Payment.method == "UPI",
+                                          Payment.offline_reference == ref))
+    if dup:
+        b = db.get(Booking, dup.booking_id)
+        state = {"PENDING": "is being checked with our bank account", "SUCCESS": "was verified",
+                 "FAILED": "could not be found in our bank account"}.get(dup.status, dup.status.lower())
+        return [f"UPI reference {ref} for booking {b.booking_reference} {state}."
+                + (" Reply STAFF to talk to our team." if dup.status == "FAILED" else "")]
+    b = _payable_booking(db, resort, conv)
+    if b is None:
+        return [f"Thank you. I could not find a booking of yours waiting for payment, so I have passed UPI reference "
+                f"{ref} to our team.", _handover(db, resort, conv, "HUMAN_REQUESTED", send=False)]
+    messaging.record_consent(db, conv.customer_id, True, "WHATSAPP")
+    return _payment_claim(db, resort, conv, b, ref, None)
+
+
+def _payment_claim(db: Session, resort: Resort, conv, b, ref: str | None, proof_id: int | None) -> list[str]:
+    """Record the guest's UPI payment (reference and/or screenshot) as waiting for verification, keep the dates
+    held, tell the guest the confirmation follows after the bank account is checked in business hours, and ask
+    the resort's WhatsApp number "payment received?" (payment_check). A second screenshot or the reference sent
+    after the screenshot is added to the payment already waiting."""
+    from zoneinfo import ZoneInfo
+    from app.models_booking import InventoryAllocation
+    from app.models_payments import Payment
+    from app.services import payment_check, payments, upi_qr
+    from app.services.terms_service import fmt_inr
+    actor = bot_user_id(db, resort)
+    waiting = db.scalar(select(Payment).where(Payment.booking_id == b.id, Payment.is_offline.is_(True),
+                                              Payment.method == "UPI", Payment.status == "PENDING")
+                        .order_by(Payment.id.desc()).limit(1))
+    sp = db.begin_nested()
+    try:
+        if waiting is not None:
+            pay = waiting
+            if ref and ref != pay.offline_reference:
+                if pay.offline_reference:
+                    raise HTTPException(409, f"a payment with UPI reference {pay.offline_reference} is already "
+                                             f"waiting to be checked")
+                if db.scalar(select(Payment).where(Payment.is_offline.is_(True), Payment.offline_reference == ref,
+                                                   Payment.id != pay.id)):
+                    raise HTTPException(409, f"UPI reference {ref} is already recorded")
+                pay.offline_reference, pay.updated_at = ref, now()
+            if proof_id:
+                db.execute(text("UPDATE resort_app.payment_proofs SET payment_id = :p WHERE id = :i"),
+                           {"p": pay.id, "i": proof_id})
+            payment_check.notify(db, resort, pay)
+        else:
+            link_amount = db.execute(text(
+                "SELECT amount FROM resort_app.payment_links WHERE booking_id = :b AND status = 'CREATED' "
+                "AND expires_at > now() ORDER BY id DESC LIMIT 1"), {"b": b.id}).scalar()
+            amount = link_amount or upi_qr.default_amount(b)      # the amount the QR code asked for
+            pay = payments.record_offline(db, resort, b, amount, "UPI", ref, actor, proof_id=proof_id)
+        until = None
+        if b.status == "PENDING_PAYMENT":
+            alloc = db.get(InventoryAllocation, b.inventory_allocation_id)
+            keep = now() + timedelta(hours=UPI_CLAIM_HOLD_HOURS)
+            if alloc.hold_expires_at < keep:
+                alloc.hold_expires_at, alloc.updated_at = keep, now()
+            until = alloc.hold_expires_at.astimezone(ZoneInfo(resort.timezone)).strftime("%d %b, %I:%M %p")
+        sp.commit()
+    except HTTPException as e:
+        sp.rollback()
+        return [f"Thank you. I could not record this payment for booking {b.booking_reference} ({e.detail}). "
+                f"I have passed it to our team.", _handover(db, resort, conv, "HUMAN_REQUESTED", send=False)]
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payments", entity_id=pay.id,
+                action="UPI_PAYMENT_FROM_GUEST", before=None,
+                after={"conversation": conv.id, "booking": b.booking_reference, "reference": ref,
+                       "screenshot": proof_id, "amount": str(pay.amount)})
+    when = ("today, within our business hours" if chatbot.in_staff_hours(db, resort)
+            else f"in our next business hours ({chatbot.staff_hours_text(db, resort)})")
+    got = (f"UPI reference {pay.offline_reference}" if pay.offline_reference else "your payment screenshot")
+    msg = (f"Thank you. We received {got} for {fmt_inr(pay.amount)} on booking {b.booking_reference}. We will check "
+           f"our bank account and share your confirmation here {when}.")
+    if until:
+        msg += f" Your dates stay held until {until}."
+    if not pay.offline_reference:
+        msg += " If you can, please also send the 12-digit UPI reference number shown in your UPI app."
+    return [msg]
 
 
 def _record_enquiry(db: Session, eid: int, e: dict) -> None:
@@ -476,6 +631,34 @@ def sim_form_payload(mobile: str, name: str, data: dict) -> bytes:
                                     "response_json": json.dumps({**data, "flow_token": "sim"})}}}]}}]}]}).encode()
 
 
+def _sim_message(mobile: str, name: str, message: dict) -> bytes:
+    wa = mobile.lstrip("+")
+    mid = f"wamid.IN{uuid.uuid4().hex[:20]}"
+    if message.get("type") == "image":
+        message["image"]["id"] = f"media-{mid}"      # the simulated phone shows its own picture by this id
+    return json.dumps({"object": "whatsapp_business_account", "entry": [{"id": "SIM", "changes": [{"field": "messages",
+        "value": {"messaging_product": "whatsapp", "metadata": {"phone_number_id": "SIM"},
+                  "contacts": [{"wa_id": wa, "profile": {"name": name}}],
+                  "messages": [{"from": wa, "id": mid, "timestamp": str(int(time.time())), **message}]}}]}]}).encode()
+
+
+def sim_image_payload(mobile: str, name: str, data_b64: str, mime: str, caption: str | None) -> bytes:
+    """12 Dec 2026: a picture from the simulated phone (the payment screenshot). The real webhook carries only a
+    media id; the simulator carries the picture itself, read only while the simulator is on."""
+    return _sim_message(mobile, name, {"type": "image", "image": {
+        "mime_type": mime, "sim_data": data_b64, **({"caption": caption} if caption else {})}})
+
+
+def sim_button_payload(mobile: str, name: str, button_id: str, title: str) -> bytes:
+    """12 Dec 2026: a reply button tapped on the simulated phone (the resort answering the payment check)."""
+    return _sim_message(mobile, name, {"type": "interactive", "interactive": {
+        "type": "button_reply", "button_reply": {"id": button_id, "title": title}}})
+
+
+def proof_token(proof_id: int) -> str:
+    return hmac.new(settings.whatsapp_app_secret.encode(), f"proof:{proof_id}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
 def media_token(message_id: int) -> str:
     """The simulated phone opens a PDF with this token (the PDFs hold guests' details)."""
     return hmac.new(settings.whatsapp_app_secret.encode(), f"media:{message_id}".encode(), hashlib.sha256).hexdigest()[:32]
@@ -495,13 +678,19 @@ def sim_thread(db: Session, resort: Resort, mobile: str) -> list[dict]:
                (m.message_type = 'image' AND (SELECT n.payload->>'upi_link' FROM resort_app.notifications n
                                               WHERE n.id = m.notification_id) IS NOT NULL) AS has_qr,
                (SELECT n.payload->'document' FROM resort_app.notifications n WHERE n.id = m.notification_id) AS document,
-               (SELECT n.payload->'flow' FROM resort_app.notifications n WHERE n.id = m.notification_id) AS flow
+               (SELECT n.payload->'flow' FROM resort_app.notifications n WHERE n.id = m.notification_id) AS flow,
+               (SELECT n.payload->'buttons' FROM resort_app.notifications n WHERE n.id = m.notification_id) AS buttons,
+               COALESCE((SELECT (n.payload->>'proof_id')::bigint FROM resort_app.notifications n
+                          WHERE n.id = m.notification_id),
+                        (SELECT f.id FROM resort_app.payment_proofs f
+                          WHERE f.provider_media_id = 'media-' || m.provider_message_id)) AS proof_id
           FROM resort_app.whatsapp_messages m JOIN resort_app.whatsapp_conversations w ON w.id = m.conversation_id
          WHERE w.resort_id = :r AND w.wa_contact_e164 = :m
         UNION ALL
         SELECT m.id, m.direction, m.sender, m.message_text, m.message_type, m.template_name, m.delivery_status,
                m.provider_message_id, m.received_at,
-               (m.message_type = 'image' AND n.payload->>'upi_link' IS NOT NULL), n.payload->'document', n.payload->'flow'
+               (m.message_type = 'image' AND n.payload->>'upi_link' IS NOT NULL), n.payload->'document', n.payload->'flow',
+               n.payload->'buttons', (n.payload->>'proof_id')::bigint
           FROM resort_app.whatsapp_messages m JOIN resort_app.notifications n ON n.id = m.notification_id
          WHERE m.conversation_id IS NULL AND n.payload->>'to' = :m
          ORDER BY 1"""), {"r": resort.id, "m": mobile})
@@ -510,5 +699,7 @@ def sim_thread(db: Session, resort: Resort, mobile: str) -> list[dict]:
         d = dict(r._mapping)
         if d.get("document"):
             d["media_token"] = media_token(d["id"])
+        if d.get("proof_id"):
+            d["proof_token"] = proof_token(d["proof_id"])
         out.append(d)
     return out

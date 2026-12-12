@@ -35,6 +35,8 @@ class ResortUpdate(BaseModel):
     # CR-3: up to 9 UPI IDs for guests paying at the resort. Left out = unchanged.
     upi_ids: list[UpiId] | None = Field(default=None, max_length=9)
     property_type: str | None = Field(default=None, min_length=1, max_length=40)    # CR-1; left out = unchanged
+    # 12 Dec 2026: the resort's WhatsApp number asked "payment received? Yes / No". Left out = unchanged; "" = none.
+    payment_check_mobile: str | None = Field(default=None, max_length=20)
 
 
 RESORT_FIELDS = ["name", "timezone", "legal_name", "gstin", "billing_address", "state_name", "invoice_prefix"]
@@ -43,7 +45,7 @@ RESORT_FIELDS = ["name", "timezone", "legal_name", "gstin", "billing_address", "
 def _resort_out(r) -> dict:
     return {"id": r.id, "code": r.code, **{f: getattr(r, f) for f in RESORT_FIELDS},
             "upi_ids": r.upi_ids or [], "property_type": r.property_type,
-            "whole_property_capacity": r.whole_property_capacity}
+            "whole_property_capacity": r.whole_property_capacity, "payment_check_mobile": r.payment_check_mobile}
 
 
 @router.get("/resort")
@@ -60,7 +62,8 @@ def update_resort(body: ResortUpdate, db: Session = Depends(get_db),
     except (ZoneInfoNotFoundError, ValueError):
         raise HTTPException(422, "Timezone must be an IANA identifier such as Asia/Kolkata")
     r = get_resort(db)
-    fields = RESORT_FIELDS + [f for f in ("upi_ids", "property_type") if getattr(body, f) is not None]
+    fields = RESORT_FIELDS + [f for f in ("upi_ids", "property_type", "payment_check_mobile")
+                              if getattr(body, f) is not None]
     before = {f: getattr(r, f) for f in fields}
     for f in RESORT_FIELDS:
         setattr(r, f, getattr(body, f))
@@ -71,6 +74,13 @@ def update_resort(body: ResortUpdate, db: Session = Depends(get_db),
         r.upi_ids = ids
     if body.property_type is not None:
         r.property_type = body.property_type.strip()
+    if body.payment_check_mobile is not None:
+        from app.services.otp import normalise_mobile
+        try:
+            r.payment_check_mobile = normalise_mobile(body.payment_check_mobile) if body.payment_check_mobile.strip() \
+                else None
+        except Exception:   # noqa: BLE001
+            raise HTTPException(422, "Enter the payment check WhatsApp number as a mobile number, e.g. +91 98450 12345")
     from app.services.audit import changed_only
     b, a = changed_only(before, {f: getattr(r, f) for f in fields})
     if a:

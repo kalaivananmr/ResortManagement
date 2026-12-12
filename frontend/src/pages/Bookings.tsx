@@ -164,8 +164,8 @@ export function BookingDetail() {
       {data.status === 'CANCELLED' && <div className="banner warn" data-testid="cancelled-banner">Cancelled {data.cancelled_by === 'RESORT' ? 'by the resort' : 'at the guest\'s request'}: {data.cancellation_reason}</div>}
       <PaymentPanel reference={data.reference} status={data.status} pd={data.payment_detail} docs={data.documents} checkOut={data.check_out} reload={reload} />
       <UpiQrPanel reference={data.reference} status={data.status} />
-      {data.status === 'PENDING_PAYMENT' && (data as unknown as { channel: string }).channel === 'WALK_IN' && (
-        <WalkInPayment reference={data.reference} advance={Number(p.non_refundable ?? 0)} total={Number(p.total)} reload={reload} />
+      {data.status === 'PENDING_PAYMENT' && (
+        <WalkInPayment walkIn={(data as unknown as { channel: string }).channel === 'WALK_IN'} reference={data.reference} advance={Number(p.non_refundable ?? 0)} total={Number(p.total)} reload={reload} />
       )}
       <OperationsPanel d={data as never} reload={reload} />
       <MealsPanel reference={data.reference} status={data.status} guests={(data as unknown as { guests: { total: number } }).guests.total} reload={reload} />

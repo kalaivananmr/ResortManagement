@@ -119,12 +119,14 @@ def test_staff_share_the_payment_link_and_qr_code_on_whatsapp(client, h):
         r = client.post(f"/api/staff/bookings/{ref}/share-whatsapp", json={}, headers=h["reservations1"])
         assert r.status_code == 200, r.text
         out = r.json()
-        assert out["to"] == mobile and out["qr"] is True and out["link"] == link and out["simulator"] is True
+        # 12 Dec 2026 (second): with a UPI ID set, WhatsApp payments go to the villa's UPI ID by the QR code only.
+        assert out["to"] == mobile and out["qr"] is True and out["link"] is None and out["simulator"] is True
 
-        # The guest's phone (the simulator) shows one message with the link and the QR picture.
+        # The guest's phone (the simulator) shows one message with the QR picture, and asks for the screenshot.
         thread = client.post("/api/sim-whatsapp/open", json={"mobile": mobile}).json()["messages"]
         (m,) = [m for m in thread if m["has_qr"]]
-        assert ref in m["message_text"] and link in m["message_text"] and "lakshmiresort@okhdfc" in m["message_text"]
+        assert ref in m["message_text"] and link not in m["message_text"] and "lakshmiresort@okhdfc" in m["message_text"]
+        assert "send the payment screenshot here" in m["message_text"]
         png = client.get(f"/api/sim-whatsapp/media/{m['id']}")
         assert png.status_code == 200 and png.content[1:4] == b"PNG"
         assert sql("SELECT count(*) FROM resort_app.audit_logs WHERE action = 'PAYMENT_SHARED_WHATSAPP' "

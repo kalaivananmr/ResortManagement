@@ -40,7 +40,8 @@ def wa(client, mobile, body, name="Test Guest", mid=None, kind="text", sig=None)
 
 def replies(mobile):
     return sql("SELECT m.message_text FROM resort_app.whatsapp_messages m JOIN resort_app.whatsapp_conversations w "
-               "ON w.id = m.conversation_id WHERE w.wa_contact_e164 = :m AND m.direction = 'OUTBOUND' ORDER BY m.id",
+               "ON w.id = m.conversation_id WHERE w.wa_contact_e164 = :m AND m.direction = 'OUTBOUND' "
+               "AND m.message_type <> 'document' ORDER BY m.id",      # the text replies (not the PDFs after them)
                m=mobile).scalars().all()
 
 

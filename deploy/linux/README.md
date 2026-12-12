@@ -118,7 +118,13 @@ Copy the new release over `/opt/lakshmi-resort` (the settings in `/etc/lakshmi-r
    Put the printed id in `WHATSAPP_BOOKING_FLOW_ID` and `sudo lakshmi stop && sudo lakshmi start`. Until then the chatbot asks for the
    dates and guests in text.
 4. In WhatsApp Manager create the message templates the resort uses outside the 24-hour window. Their names are
-   under Chatbot & messages; `booking_rules_v1` and `stay_bill_v1` need a document header (the PDFs).
+   under Chatbot & messages; `booking_rules_v1` and `stay_bill_v1` need a document header (the PDFs), and
+   `payment_check_v1` (release 1.6.0) an image header and two quick-reply buttons, "Yes, received" and
+   "No, not received".
+5. (Release 1.6.0) In the staff portal, Resort configuration > Property details, set the UPI ID and the
+   **Payment check WhatsApp number** (the owner's own mobile). Guests then pay by the UPI QR code and send the
+   screenshot; that number answers Yes / No and Yes confirms the booking. Publish the booking form again (step 3)
+   so taken dates cannot be picked in it.
 
 ## What runs by itself
 

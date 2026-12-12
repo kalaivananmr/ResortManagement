@@ -270,6 +270,8 @@ EVENTS = {  # event code: description
     "FOOD_REMINDER": "Food selection reminder before the deadline", "PRE_ARRIVAL": "Pre-arrival information",
     "BOOKING_RULES": "Rules and regulations (PDF) sent with the booking confirmation",
     "STAY_BILL": "The bill of the stay (invoice PDF) sent at check-out",
+    "PAYMENT_CHECK": "To the resort's WhatsApp number: has this UPI payment reached the bank account? Buttons Yes / No",
+    "PAYMENT_NOT_RECEIVED": "To the guest: the payment was not found in the bank account",
 }
 BOT_DESCRIPTIONS = {
     "BOT_WELCOME": "Chatbot: greeting and what it can do", "BOT_HELP": "Chatbot: message not understood",
@@ -319,7 +321,7 @@ def seed_phase7(c, rid: int) -> None:
                "description) VALUES (:r, :e, :ch, :p, :b, :d)")
     for ev, desc in EVENTS.items():
         c.execute(ins, {"r": rid, "e": ev, "ch": "WHATSAPP", "p": f"{ev.lower()}_v1", "d": desc,
-                        "b": "Hello {guest_name},\n{details}"})
+                        "b": "{details}" if ev == "PAYMENT_CHECK" else "Hello {guest_name},\n{details}"})
         c.execute(ins, {"r": rid, "e": ev, "ch": "EMAIL", "p": None, "d": desc,
                         "b": "Dear {guest_name},\n\n{details}\n\nWith regards,\n{resort}"})
     for code, body in BOT_TEXTS.items():

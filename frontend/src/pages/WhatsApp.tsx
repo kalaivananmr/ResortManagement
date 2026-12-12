@@ -1,6 +1,7 @@
 // Phase 7 (A12): staff WhatsApp inbox with handover, chatbot answers and message templates (admin), and the
 // WhatsApp simulator that plays the guest's phone until the resort's Meta account is connected (item 11).
 import { useEffect, useRef, useState } from 'react'
+import { AvailabilityPicker } from '../availability'
 import { Link } from 'react-router-dom'
 import { ApiError, BASE, get, send } from '../api'
 import { fmtDate } from '../booking'
@@ -209,9 +210,10 @@ export function ChatbotAdmin() {
 // ---------------------------------------------------------------- simulator (public page, test environments only)
 
 type SimMsg = { id: number; direction: string; sender: string; message_text: string | null; template_name: string | null; delivery_status: string | null; at: string; has_qr?: boolean
-  message_type?: string; document?: { kind: string } | null; flow?: { cta: string; data: { min_date: string; max_date: string; max_check_out?: string } } | null; media_token?: string }
+  message_type?: string; document?: { kind: string } | null; flow?: { cta: string; data: { min_date: string; max_date: string; max_check_out?: string } } | null; media_token?: string
+  buttons?: { id: string; title: string }[] | null; proof_id?: number | null; proof_token?: string }
 type FormData = { check_in: string; check_out: string; adults: string; children: string; child_ages: string }
-const DOC_LABEL: Record<string, string> = { rules: 'Rules and regulations.pdf', invoice: 'Bill (invoice).pdf' }
+const DOC_LABEL: Record<string, string> = { rules: 'Rules and regulations.pdf', invoice: 'Bill (invoice).pdf', house_rules: 'House rules.pdf' }
 
 /** Links in a message open in a new tab, as WhatsApp makes them tappable. */
 function linkify(t: string | null) {
@@ -246,6 +248,24 @@ export function WhatsAppSimulator() {
       setForm(null); setF(blank); setErr('')
     } catch (e) { setErr((e as ApiError).message) }
   }
+  // 12 Dec 2026: a picture from the phone (the UPI payment screenshot) and the reply buttons (the payment check)
+  const pic = useRef<HTMLInputElement>(null)
+  const sendPicture = async (file: File | undefined) => {
+    if (!file) return
+    const data = await new Promise<string>((ok, bad) => {
+      const r = new FileReader()
+      r.onload = () => ok(String(r.result).split(',')[1] ?? ''); r.onerror = () => bad(r.error); r.readAsDataURL(file)
+    })
+    try {
+      setMsgs((await send<{ messages: SimMsg[] }>('POST', '/api/sim-whatsapp/image', { mobile, name, data, mime_type: file.type || 'image/png', caption: text.trim() || null })).messages)
+      setText(''); setErr('')
+    } catch (e) { setErr((e as ApiError).message) }
+    if (pic.current) pic.current.value = ''
+  }
+  const tapButton = async (b: { id: string; title: string }) => {
+    try { setMsgs((await send<{ messages: SimMsg[] }>('POST', '/api/sim-whatsapp/button', { mobile, name, ...b })).messages); setErr('') }
+    catch (e) { setErr((e as ApiError).message) }
+  }
   const sendMsg = async () => {
     if (!text.trim()) return
     try { setMsgs((await send<{ messages: SimMsg[] }>('POST', '/api/sim-whatsapp/send', { mobile, name, text })).messages); setText(''); setErr('') }
@@ -267,6 +287,7 @@ export function WhatsAppSimulator() {
             <div key={`${m.direction}${m.id}`} className={`bubble ${m.direction === 'INBOUND' ? 'mine' : 'theirs'}`} data-testid={m.direction === 'INBOUND' ? 'sim-out' : 'sim-in'}>
               {m.template_name && <div className="who">template {m.template_name}</div>}
               {m.has_qr && <img className="sim-qr" data-testid="sim-qr" src={`${BASE}/api/sim-whatsapp/media/${m.id}`} alt="UPI QR code" />}
+              {m.proof_id && <img className="sim-proof" data-testid="sim-proof" src={`${BASE}/api/sim-whatsapp/proof/${m.proof_id}?t=${m.proof_token}`} alt="Payment screenshot" />}
               {m.document && (
                 <a className="sim-doc" data-testid={`sim-doc-${m.document.kind}`} target="_blank" rel="noreferrer"
                   href={`${BASE}/api/sim-whatsapp/media/${m.id}?t=${m.media_token}`}>
@@ -279,6 +300,9 @@ export function WhatsAppSimulator() {
                   {m.flow.cta}
                 </button>
               )}
+              {m.buttons && m.buttons.map((b) => (
+                <button key={b.id} className="sim-flow-btn" data-testid="sim-button" onClick={() => tapButton(b)}>{b.title}</button>
+              ))}
               <div className="meta">{fmtDateTime(m.at)}{m.direction === 'INBOUND' ? ' ✓✓' : ''}</div>
             </div>
           ))}
@@ -297,6 +321,8 @@ export function WhatsAppSimulator() {
             <label className="field"><span className="lbl">Check-out date</span>
               <input type="date" data-testid="sim-form-check-out" min={f.check_in || form.min} max={form.maxOut} value={f.check_out}
                 onChange={(e) => setF({ ...f, check_out: e.target.value })} /></label>
+            <AvailabilityPicker checkIn={f.check_in} checkOut={f.check_out} min={form.min} max={form.max} testId="sim-pick"
+              onPick={(check_in, check_out) => setF({ ...f, check_in, check_out })} />
             <label className="field"><span className="lbl">Number of adults</span>
               <input type="number" inputMode="numeric" min={1} data-testid="sim-form-adults" value={f.adults} onChange={(e) => setF({ ...f, adults: e.target.value })} /></label>
             <label className="field"><span className="lbl">Number of children</span>
@@ -309,6 +335,8 @@ export function WhatsAppSimulator() {
         {err && <div className="banner bad">{err}</div>}
         <div className="row phone-input">
           <input data-testid="sim-text" value={text} placeholder="Message" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') sendMsg() }} />
+          <input ref={pic} type="file" accept="image/png,image/jpeg,image/webp" hidden data-testid="sim-picture" onChange={(e) => sendPicture(e.target.files?.[0])} />
+          <button className="secondary" title="Send a picture (payment screenshot)" data-testid="sim-attach" onClick={() => pic.current?.click()}>📎</button>
           <button data-testid="sim-send" onClick={sendMsg}>Send</button>
         </div>
       </div>

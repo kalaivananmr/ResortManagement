@@ -29,6 +29,7 @@ class Resort(Base):
     property_type: Mapped[str] = mapped_column(default="Resort")         # CR-1: "Villa", "Resort", ...
     whole_property_capacity: Mapped[int | None] = mapped_column(default=None)
     upi_ids: Mapped[list] = mapped_column(JSONB, default=list)            # CR-3: up to 9 UPI IDs
+    payment_check_mobile: Mapped[str | None] = mapped_column(default=None)   # 12 Dec 2026: "payment received?"
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 

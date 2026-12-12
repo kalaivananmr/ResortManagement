@@ -86,7 +86,7 @@ def caption(resort: Resort, b: Booking, amt: Decimal, upi_id: str) -> str:
     return (f"{resort.name}: booking {b.booking_reference}\n"
             f"Amount to pay: ₹{amt:,.2f}\n"
             f"Scan this QR code with any UPI app (GPay, PhonePe, Paytm, BHIM), or pay to UPI ID {upi_id}.\n"
-            f"Please reply with the UPI reference number after paying.")
+            f"After paying, send the payment screenshot here.")
 
 
 def send(db: Session, resort: Resort, b: Booking, amount: Decimal | None, actor: int) -> dict:
@@ -154,9 +154,11 @@ def share_payment(db: Session, resort: Resort, b: Booking, actor: int, *, intro:
                                                 PaymentLink.expires_at > datetime.now(timezone.utc))
                       .order_by(PaymentLink.id.desc()).limit(1)).scalar()
     amount = money(link.amount) if link else default_amount(b)
+    upi = (resort.upi_ids or [None])[0]
+    if upi:      # 12 Dec 2026: payments on WhatsApp go to the villa's UPI ID by the QR code only
+        link = None
     if amount <= 0:
         raise HTTPException(409, "Nothing is due on this booking")
-    upi = (resort.upi_ids or [None])[0]
     nights = f"{b.check_in:%d %b %Y}" if b.package_code == "CORPORATE" else f"{b.check_in:%d %b} to {b.check_out:%d %b %Y}"
     lines = [f"{resort.name}: booking {b.booking_reference} ({nights})", f"Amount to pay: ₹{amount:,.2f}"]
     if link and link.short_url:
@@ -165,8 +167,8 @@ def share_payment(db: Session, resort: Resort, b: Booking, actor: int, *, intro:
     upi_url = None
     if upi:
         upi_url = upi_link(upi["upi_id"], resort.name, amount, f"Booking {b.booking_reference}")
-        lines.append(f"{'Or scan' if link else 'Scan'} this QR code with any UPI app (GPay, PhonePe, Paytm, BHIM), "
-                     f"or pay to UPI ID {upi['upi_id']}. Please reply with the UPI reference number after paying.")
+        lines.append(f"Scan this QR code with any UPI app (GPay, PhonePe, Paytm, BHIM), or pay to UPI ID "
+                     f"{upi['upi_id']}. After paying, send the payment screenshot here.")
     if not (link and link.short_url) and not upi_url:
         raise HTTPException(409, "There is no open payment link and no UPI ID is set (Resort configuration > "
                                  "Property details), so there is nothing to share")

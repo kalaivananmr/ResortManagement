@@ -306,6 +306,29 @@ def latest_invoice(db: Session, booking_id: int) -> Invoice | None:
                      .order_by(Invoice.id.desc()).limit(1))
 
 
+def house_rules_pdf(db: Session, resort_id: int) -> tuple[bytes, str]:
+    """12 Dec 2026: the booking terms and house rules in force today, sent with a WhatsApp quote (the guest accepts
+    them by replying YES), instead of a link to the website."""
+    from app.services.terms_service import current_version, render_for
+    resort = db.get(Resort, resort_id)
+    docs = []
+    for dt in ("TERMS", "HOUSE_RULES"):
+        try:
+            v = current_version(db, resort.id, dt)
+        except Exception:    # noqa: BLE001 - a document type with no version is simply left out
+            continue
+        docs.append((dt, v.version_label, render_for(db, resort, v.content)["rendered"]))
+    pdf = _Doc(resort, "Booking terms and house rules")
+    pdf.heading("Booking terms and house rules", 14)
+    pdf.para("These are the terms you accept when you reserve. Please read them before you reply YES.", 9, h=4.6)
+    for dt, label, content in docs:
+        pdf.ln(3)
+        pdf.heading(f"{DOC_TITLES.get(dt, dt.title())} (version {label})", 11.5)
+        _markdown(pdf, content or "")
+    pdf.alias_nb_pages()
+    return bytes(pdf.output()), "House-rules.pdf"
+
+
 def build(db: Session, doc: dict) -> tuple[bytes, str]:
     """The PDF a WhatsApp document message carries: {"kind": "rules", "booking_id": ..} or {"kind": "invoice",
     "invoice_id": ..}."""
@@ -313,4 +336,6 @@ def build(db: Session, doc: dict) -> tuple[bytes, str]:
         return rules_pdf(db, int(doc["booking_id"]))
     if doc.get("kind") == "invoice":
         return invoice_pdf(db, int(doc["invoice_id"]))
+    if doc.get("kind") == "house_rules":
+        return house_rules_pdf(db, int(doc["resort_id"]))
     raise ValueError(f"Unknown document {doc!r}")

@@ -9,7 +9,8 @@
       "data": {
         "min_date": {"type": "string", "__example__": "2026-12-12"},
         "max_date": {"type": "string", "__example__": "2027-04-11"},
-        "max_check_out": {"type": "string", "__example__": "2027-05-11"}
+        "max_check_out": {"type": "string", "__example__": "2027-05-11"},
+        "unavailable_dates": {"type": "array", "items": {"type": "string"}, "__example__": ["2026-12-24", "2026-12-25"]}
       },
       "layout": {
         "type": "SingleColumnLayout",
@@ -20,7 +21,9 @@
             "children": [
               {"type": "TextBody", "text": "Pick your dates and tell us who is coming. We will reply with the availability and the price."},
               {"type": "DatePicker", "name": "check_in", "label": "Check-in date", "required": true,
-               "min-date": "${data.min_date}", "max-date": "${data.max_date}"},
+               "min-date": "${data.min_date}", "max-date": "${data.max_date}",
+               "unavailable-dates": "${data.unavailable_dates}",
+               "helper-text": "Dates already booked cannot be picked"},
               {"type": "DatePicker", "name": "check_out", "label": "Check-out date", "required": true,
                "min-date": "${data.min_date}", "max-date": "${data.max_check_out}"},
               {"type": "TextInput", "name": "adults", "label": "Number of adults", "input-type": "number",

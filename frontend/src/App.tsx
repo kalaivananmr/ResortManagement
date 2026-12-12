@@ -140,7 +140,7 @@ export default function App() {
         {menuOpen && <div className="menu-backdrop" onClick={() => setMenuOpen(false)} />}
         <nav className={`sidebar${menuOpen ? ' open' : ''}`} data-testid="sidebar" onClick={(e) => { if ((e.target as HTMLElement).closest('a')) setMenuOpen(false) }}>
           <div className="brand">
-            <span data-testid="brand-name">{brand?.property_name ?? 'Lakshmi Resort'}</span><small>Booking Management · Version 1.5</small>
+            <span data-testid="brand-name">{brand?.property_name ?? 'Lakshmi Resort'}</span><small>Booking Management · Version 1.6</small>
           </div>
           {/* CR-2: the menus come from the server's menu registry and the administrator's per-user access. */}
           {me.menus.map((m, i) => (

@@ -2,7 +2,7 @@
 // refund approvals, reconciliation, and printable receipts / tax invoices / credit notes.
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ApiError, api, printPage, send } from '../api'
+import { ApiError, BASE, api, authHeaders, printPage, send } from '../api'
 import { openWhatsApp } from '../share'
 import { fmtDate } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
@@ -161,7 +161,23 @@ export function PaymentLinks() {
   )
 }
 
-type Offline = { id: number; booking_reference: string; amount: number; method: string; offline_reference: string | null; recorded_by: string; recorded_by_user_id: number; created_at: string }
+type Offline = { id: number; booking_reference: string; amount: number; method: string; offline_reference: string | null; recorded_by: string; recorded_by_user_id: number; created_at: string
+  package_code: string | null; proof_id: number | null; proof_amount: number | null }
+
+/** 12 Dec 2026: the payment screenshot the guest sent on WhatsApp (needs the signed-in user, so fetched as a blob). */
+function ProofThumb({ id }: { id: number }) {
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => {
+    let gone = false, made = ''
+    ;(async () => {
+      const r = await fetch(`${BASE}/api/staff/payment-proofs/${id}`, { headers: await authHeaders() })
+      if (r.ok && !gone) { made = URL.createObjectURL(await r.blob()); setUrl(made) }
+    })()
+    return () => { gone = true; if (made) URL.revokeObjectURL(made) }
+  }, [id])
+  if (!url) return <small>Screenshot…</small>
+  return <a href={url} target="_blank" rel="noreferrer" data-testid={`proof-${id}`}><img src={url} alt="Payment screenshot" style={{ maxWidth: 90, maxHeight: 120, borderRadius: 4, border: '1px solid #ddd' }} /></a>
+}
 
 export function OfflineQueue() {
   const me = useMe()
@@ -177,15 +193,16 @@ export function OfflineQueue() {
     }
   }
   return (
-    <Page title="Offline payments to verify" subtitle="Balance paid at the resort by UPI or cash (D-26). A second person must verify each one before it counts.">
+    <Page title="Offline payments to verify" subtitle="Paid straight to the resort by UPI or cash: balances (D-26), walk-ins and held bookings, including the payment screenshots and UPI references guests send on WhatsApp (recorded by the WhatsApp assistant). Check each one in the bank account; verify it here, or answer Yes on the resort's payment check WhatsApp number. A second person must verify before it counts.">
       {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="offline-message">{msg.text}</div>}
       {error && <ErrorPanel error={error} />}
       <div className="panel">
         <table data-testid="offline-table">
-          <thead><tr><th>#</th><th>Booking</th><th>Method</th><th>Reference</th><th className="num">Amount</th><th>Recorded by</th><th /></tr></thead>
+          <thead><tr><th>#</th><th>Booking</th><th>Method</th><th>Reference</th><th>Screenshot</th><th className="num">Amount</th><th>Recorded by</th><th /></tr></thead>
           <tbody>{data?.map((p) => (
-            <tr key={p.id}><td>{p.id}</td><td><Link to={`/bookings/${p.booking_reference}`}>{p.booking_reference}</Link></td><td>{p.method}</td><td className="mono">{p.offline_reference ?? '—'}</td>
-              <td className="num">{inr(p.amount)}</td><td>{p.recorded_by}<br /><small>{fmtDateTime(p.created_at)}</small></td>
+            <tr key={p.id}><td>{p.id}</td><td><Link to={`/bookings/${p.booking_reference}`}>{p.booking_reference}</Link></td><td>{p.method}{p.package_code === 'CORPORATE' ? <><br /><small>Corporate</small></> : null}</td><td className="mono">{p.offline_reference ?? '—'}</td>
+              <td>{p.proof_id ? <ProofThumb id={p.proof_id} /> : '—'}</td>
+              <td className="num">{inr(p.amount)}{p.proof_amount != null && Number(p.proof_amount) !== Number(p.amount) && <><br /><small className="bad" data-testid={`proof-amount-${p.id}`}>Screenshot shows {inr(p.proof_amount)}</small></>}</td><td>{p.recorded_by}<br /><small>{fmtDateTime(p.created_at)}</small></td>
               <td className="row"><button data-testid={`verify-${p.id}`} onClick={() => decide(p.id, true)} title={p.recorded_by_user_id === me.user_id ? 'You recorded this payment' : ''}>Verify</button>
                 <button className="secondary" onClick={() => decide(p.id, false)}>Reject</button></td></tr>
           ))}</tbody>

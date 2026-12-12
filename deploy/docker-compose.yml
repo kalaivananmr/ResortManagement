@@ -82,7 +82,7 @@ services:
   api:
     <<: *restart
     build: ../backend
-    image: lakshmi-resort/api:${APP_VERSION:-1.5.0}
+    image: lakshmi-resort/api:${APP_VERSION:-1.6.0}
     environment:
       APP_ENV: production
       ALLOW_SIMULATORS: ${ALLOW_SIMULATORS:-false}
@@ -129,7 +129,7 @@ services:
       args:
         VITE_API_URL: ""          # same address as the page
         VITE_OIDC_AUTHORITY: ""   # same address, under /auth
-    image: lakshmi-resort/web:${APP_VERSION:-1.5.0}
+    image: lakshmi-resort/web:${APP_VERSION:-1.6.0}
 
 volumes:
   dbdata:
