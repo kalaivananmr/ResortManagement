@@ -2,6 +2,14 @@
 
 **Start with `Lakshmi_Resort_Deployment_Guide_v1.2.docx` in this folder.** It is written for the person at the resort and covers everything step by step. This page is a short summary for a technician.
 
+## Release 1.9.0 (14 December 2026)
+Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux (on the Linux server: `sudo bash /opt/lakshmi-resort/deploy/linux/lakshmi update`). The update makes a backup, then applies database change 0028 when the api starts (and 0026, 0027 if the server is on an older release). No new settings are needed. The Android apps are unchanged (keep the 1.6.0 apps).
+
+* **Corporate button on New phone, WhatsApp or walk-in booking.** The form always starts with two buttons: **Whole villa stay** and **Corporate day outing**. While the corporate package is switched off (Resort configuration > Offer the corporate package), the corporate button is greyed out and says where to switch it on.
+* **Corporate enquiries.** Enquiries > New enquiry has the same two buttons. A corporate enquiry records the date and the number of persons, is priced by the corporate package (persons × rate, food included), and shows "Corporate day outing" in the new **Type** column of the list. **Make booking** opens it on New booking with Corporate day outing chosen, the date and the persons filled in.
+* Fixed: saving an enquiry whose dates could not be priced (for example fewer persons than the corporate minimum) gave an error instead of saving it with the reason.
+* Database change 0028: `enquiries.package`.
+
 ## Release 1.8.0 (14 December 2026)
 Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux (on the Linux server: `sudo bash /opt/lakshmi-resort/deploy/linux/lakshmi update`). The update makes a backup, then applies database change 0027 when the api starts (and 0026 if the server is still on 1.6.0). No new settings are needed. The Android apps are unchanged (keep the 1.6.0 apps).
 

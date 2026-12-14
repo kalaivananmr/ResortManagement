@@ -185,7 +185,7 @@ export function OperationsPanel({ d, reload }: { d: OpsDetail; reload: () => voi
 
 type Enquiry = { id: number; channel: string; status: string; check_in: string | null; check_out: string | null; adults: number | null; food_requirements: string | null
   availability_result: string | null; quoted_total: number | null; follow_up_at: string | null; remarks: string | null; created_at: string; full_name: string; mobile: string
-  assigned_to: string | null; booking_reference: string | null; room_ids: number[]; whole_resort: boolean; child_ages: number[] }
+  assigned_to: string | null; booking_reference: string | null; room_ids: number[]; whole_resort: boolean; child_ages: number[]; package: 'CORPORATE' | null }
 
 export function Enquiries() {
   const rooms = useRooms()
@@ -206,7 +206,7 @@ export function Enquiries() {
           <label className="field"><span className="lbl">Channel</span><select value={f.channel} onChange={(e) => setF({ ...f, channel: e.target.value })}><option value="VOICE">Phone</option><option value="WHATSAPP">WhatsApp</option><option value="WALK_IN">Walk-in</option></select></label>
           <label className="field"><span className="lbl">Follow up on</span><input type="datetime-local" value={f.follow_up_at} onChange={(e) => setF({ ...f, follow_up_at: e.target.value })} /></label>
         </div>
-        <StayForm value={stay} onChange={setStay} rooms={rooms} />
+        <StayForm staff value={stay} onChange={setStay} rooms={rooms} />
         <div className="grid" style={{ marginTop: 10 }}>
           <label className="field"><span className="lbl">Food requirements</span><input data-testid="enq-food" value={f.food_requirements} onChange={(e) => setF({ ...f, food_requirements: e.target.value })} /></label>
           <label className="field"><span className="lbl">Remarks</span><input data-testid="enq-remarks" value={f.remarks} onChange={(e) => setF({ ...f, remarks: e.target.value })} /></label>
@@ -217,9 +217,10 @@ export function Enquiries() {
       <div className="row" style={{ marginBottom: 10 }}>Status <select data-testid="enq-filter" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">All</option>{['OPEN', 'QUOTED', 'FOLLOW_UP', 'CONVERTED', 'LOST', 'CLOSED'].map((s) => <option key={s}>{s}</option>)}</select></div>
       {error && <ErrorPanel error={error} />}
       <div className="panel">
-        <table data-testid="enq-table"><thead><tr><th>#</th><th>Guest</th><th>Channel</th><th>Dates</th><th>Availability / quote</th><th>Food</th><th>Follow-up</th><th>Assigned</th><th>Status</th><th /></tr></thead>
+        <table data-testid="enq-table"><thead><tr><th>#</th><th>Guest</th><th>Channel</th><th>Type</th><th>Dates</th><th>Availability / quote</th><th>Food</th><th>Follow-up</th><th>Assigned</th><th>Status</th><th /></tr></thead>
           <tbody>{data?.map((e) => <tr key={e.id}><td>{e.id}</td><td>{e.full_name}<br /><small>{e.mobile}</small></td><td>{e.channel}</td>
-            <td>{e.check_in ? `${fmtDate(e.check_in)} → ${fmtDate(e.check_out!)}` : '—'}</td><td>{e.availability_result}{e.quoted_total ? <><br /><strong>{inr(e.quoted_total)}</strong></> : null}</td>
+            <td data-testid={`enq-type-${e.id}`}>{e.package === 'CORPORATE' ? <span className="badge brand">Corporate day outing</span> : 'Whole villa stay'}</td>
+            <td>{e.check_in ? (e.package === 'CORPORATE' ? `${fmtDate(e.check_in)} · ${e.adults ?? '?'} persons` : `${fmtDate(e.check_in)} → ${fmtDate(e.check_out!)}`) : '—'}</td><td>{e.availability_result}{e.quoted_total ? <><br /><strong>{inr(e.quoted_total)}</strong></> : null}</td>
             <td>{e.food_requirements}</td><td>{e.follow_up_at ? fmtDateTime(e.follow_up_at) : '—'}</td><td>{e.assigned_to}</td>
             <td><select value={e.status} data-testid={`enq-status-${e.id}`} onChange={(ev) => run(() => send('PATCH', `/api/staff/enquiries/${e.id}`, { status: ev.target.value }), 'Status updated.').then(reload)}>{['OPEN', 'QUOTED', 'FOLLOW_UP', 'CONVERTED', 'LOST', 'CLOSED'].map((s) => <option key={s}>{s}</option>)}</select></td>
             <td>{e.booking_reference ? <Link to={`/bookings/${e.booking_reference}`}>{e.booking_reference}</Link> : e.check_in && <button className="secondary" data-testid={`enq-book-${e.id}`} onClick={() => nav(`/new-booking?enquiry=${e.id}`)}>Make booking</button>}</td></tr>)}</tbody></table>

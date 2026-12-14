@@ -80,7 +80,8 @@ PHASE2_COLUMNS = {
                  "bill_sent_at"},   # 12 Dec 2026 bill sent on WhatsApp (migration 0024)
     "booking_price_lines": {"room_id", "tax_detail", "amendment_id", "discount_amount"},
     "enquiries": {"booking_id", "request_type", "adults", "child_ages", "room_ids", "whole_resort",
-                  "food_requirements", "availability_result", "quoted_total", "quoted_at", "follow_up_at", "remarks"},
+                  "food_requirements", "availability_result", "quoted_total", "quoted_at", "follow_up_at", "remarks",
+                  "package"},   # 14 Dec 2026 corporate enquiries (migration 0028)
     "pricing_rules": {"room_id"},
     "resort_configuration": {"children_count_in_standard", "free_child_max_age", "quote_validity_minutes",
                              "otp_validity_minutes", "otp_max_attempts", "otp_requests_per_mobile_per_hour",

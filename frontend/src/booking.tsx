@@ -119,7 +119,9 @@ export function AgeList({ value, onChange, testPrefix, noun, addLabel }: {
   )
 }
 
-export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s: Stay) => void; rooms: Room[] }) {
+/** `staff`: staff pages always show the Whole villa / Corporate day outing choice; the corporate button is greyed out
+ *  (with the reason) while the package is switched off in the configuration. */
+export function StayForm({ value, onChange, rooms, staff = false }: { value: Stay; onChange: (s: Stay) => void; rooms: Room[]; staff?: boolean }) {
   const brand = useBranding()
   const set = (p: Partial<Stay>) => onChange({ ...value, ...p })
   const toggle = (id: number) =>
@@ -135,11 +137,21 @@ export function StayForm({ value, onChange, rooms }: { value: Stay; onChange: (s
   useEffect(() => {   // the administrator switched the package off: back to an ordinary stay
     if (brand && !corp && isCorp) set({ package: null })
   }, [brand, corp, isCorp]) // eslint-disable-line react-hooks/exhaustive-deps
-  const kind = corp && (
+  const kind = !corp ? (staff && brand ? (
+    <div className="row" style={{ marginBottom: 10 }} role="radiogroup" aria-label="Booking type" data-testid="booking-kind">
+      <button type="button" className="room-chip on" data-testid="kind-stay" aria-pressed>
+        <strong>Whole {property} stay</strong><small>nights at the {property}</small>
+      </button>
+      <button type="button" className="room-chip" data-testid="kind-corporate" disabled aria-disabled
+        title="Switch on &quot;Offer the corporate package&quot; in Resort configuration">
+        <strong>Corporate day outing</strong><small>Switched off: Resort configuration &gt; Offer the corporate package</small>
+      </button>
+    </div>
+  ) : null) : (
     <div className="row" style={{ marginBottom: 10 }} role="radiogroup" aria-label="Booking type" data-testid="booking-kind">
       <button type="button" className={`room-chip ${!isCorp ? 'on' : ''}`} data-testid="kind-stay" aria-pressed={!isCorp}
         onClick={() => set({ package: null, check_out: value.check_out <= value.check_in ? addDays(value.check_in, 1) : value.check_out })}>
-        <strong>Stay</strong><small>nights at the {property}</small>
+        <strong>{staff ? `Whole ${property} stay` : 'Stay'}</strong><small>nights at the {property}</small>
       </button>
       <button type="button" className={`room-chip ${isCorp ? 'on' : ''}`} data-testid="kind-corporate" aria-pressed={isCorp}
         onClick={() => set({ package: 'CORPORATE', check_out: addDays(value.check_in, 1), whole_resort: true, room_ids: [], child_ages: [],

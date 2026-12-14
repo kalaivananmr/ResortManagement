@@ -33,9 +33,10 @@ export default function NewBooking() {
   const enquiryId = new URLSearchParams(window.location.search).get('enquiry')
   useEffect(() => {
     if (!enquiryId) return
-    api<{ full_name: string; mobile: string; channel: string; check_in: string; check_out: string; adults: number; child_ages: number[]; room_ids: number[]; whole_resort: boolean }>(`/api/staff/enquiries/${enquiryId}`).then((e) => {
+    api<{ full_name: string; mobile: string; channel: string; check_in: string; check_out: string; adults: number; child_ages: number[]; room_ids: number[]; whole_resort: boolean; package: 'CORPORATE' | null }>(`/api/staff/enquiries/${enquiryId}`).then((e) => {
       setGuest((g) => ({ ...g, full_name: e.full_name, mobile: e.mobile, channel: e.channel === 'WHATSAPP' ? 'WHATSAPP' : 'VOICE' }))
-      if (e.check_in) setStay({ check_in: e.check_in, check_out: e.check_out, adults: e.adults ?? 2, child_ages: e.child_ages ?? [], room_ids: e.room_ids ?? [], whole_resort: e.whole_resort })
+      if (e.check_in) setStay({ check_in: e.check_in, check_out: e.check_out, adults: e.adults ?? 2, child_ages: e.child_ages ?? [], room_ids: e.room_ids ?? [], whole_resort: e.whole_resort,
+        package: e.package === 'CORPORATE' ? 'CORPORATE' : null })
     }).catch(() => null)
   }, [enquiryId])
   const [held, setHeld] = useState<Held | null>(null)
@@ -68,7 +69,7 @@ export default function NewBooking() {
       )}
       <div className="panel">
         <h2>{stay.package === 'CORPORATE' ? 'Corporate day outing' : 'Stay'}</h2>
-        <StayForm value={stay} onChange={(s) => { setStay(s); setQuote(null) }} rooms={rooms} />
+        <StayForm staff value={stay} onChange={(s) => { setStay(s); setQuote(null) }} rooms={rooms} />
         <button data-testid="staff-quote" style={{ marginTop: 12 }} onClick={() => run(async () => setQuote(await send<Quote>('POST', '/api/staff/quotes', { ...stay, ...discBody() })))}>
           Check availability and price
         </button>
