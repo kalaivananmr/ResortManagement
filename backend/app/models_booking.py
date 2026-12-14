@@ -264,6 +264,22 @@ class GuestChargeRule(Base):
     supersedes_id: Mapped[int | None]
 
 
+class ChildAgeCharge(Base):
+    """14 Dec 2026: what a child of an age band pays per night for an extra bed (0 = free)."""
+    __tablename__ = "child_age_charges"
+    __table_args__ = _S
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    resort_id: Mapped[int] = mapped_column(ForeignKey("resort_app.resorts.id"))
+    age_from: Mapped[int]
+    age_to: Mapped[int]
+    charge_per_night: Mapped[Decimal]
+    label: Mapped[str | None]
+    is_active: Mapped[bool]
+    recorded_at: Mapped[datetime]
+    superseded_at: Mapped[datetime | None]
+    supersedes_id: Mapped[int | None]
+
+
 class TaxRule(Base):
     __tablename__ = "tax_rules"
     __table_args__ = _S

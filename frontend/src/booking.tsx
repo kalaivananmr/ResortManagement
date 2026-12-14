@@ -33,7 +33,7 @@ export type Quote = {
   whole_resort: boolean
   rooms: { id: number; name: string }[]
   guests: { adults: number; children: number; free_children: number; total: number }
-  occupancy: { standard_guest_count: number; extra_adults: number; extra_children: number } | null
+  occupancy: { standard_guest_count: number; extra_adults: number; extra_children: number; extra_beds?: number } | null
   package?: 'CORPORATE' | null
   outing?: { date: string; start: string; end: string; persons: number; rate_per_person: number; min_persons: number; max_persons: number } | null
   lines: Line[]
@@ -277,8 +277,8 @@ export function QuoteView({ q }: { q: Quote }) {
         <div className="card"><div className="k">Or pay in full</div><div className="v">{inr(q.payment_options.FULL.pay_now)}</div></div>
       </div>
       <p className="subtitle">
-        {q.occupancy && <>Standard occupancy {q.occupancy.standard_guest_count}; extra adults {q.occupancy.extra_adults}, extra children {q.occupancy.extra_children}
-        {q.guests.free_children ? ` (${q.guests.free_children} young child${q.guests.free_children > 1 ? 'ren' : ''} free)` : ''}.{' '}</>}
+        {q.occupancy && <>Standard occupancy {q.occupancy.standard_guest_count}; extra beds {q.occupancy.extra_beds ?? q.occupancy.extra_adults + q.occupancy.extra_children} (adults {q.occupancy.extra_adults}, children {q.occupancy.extra_children})
+        {q.guests.free_children ? ` (${q.guests.free_children} child${q.guests.free_children > 1 ? 'ren' : ''} free by age)` : ''}.{' '}</>}
         {q.balance_note ? `${q.balance_note}.` : ''} Price valid until {new Date(q.valid_until).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', timeStyle: 'short' })}.
       </p>
     </div>

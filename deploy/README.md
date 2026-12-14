@@ -2,6 +2,15 @@
 
 **Start with `Lakshmi_Resort_Deployment_Guide_v1.2.docx` in this folder.** It is written for the person at the resort and covers everything step by step. This page is a short summary for a technician.
 
+## Release 1.8.0 (14 December 2026)
+Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux (on the Linux server: `sudo bash /opt/lakshmi-resort/deploy/linux/lakshmi update`). The update makes a backup, then applies database change 0027 when the api starts (and 0026 if the server is still on 1.6.0). No new settings are needed. The Android apps are unchanged (keep the 1.6.0 apps).
+
+* **Child charges by age.** Villa & pricing > **Child charges by age**: add age bands (age from, age to, charge per night). A band with charge 0 is free: those children never count as extra guests. A child older than Resort configuration > Child maximum age is charged as an adult. Changing a charge keeps the old one in the history, like the rates; bookings already made keep their price. With no bands set, the earlier rule applies (free up to "Children free up to age", then the CHILD charge). Example: 0–5 free, 6–12 ₹400.
+* **Extra bed above the standard occupancy.** Guests above the standard occupancy (Resort configuration > Whole-resort standard occupancy) pay an extra bed per night: an adult pays the ADULT charge (Villa & pricing > Extra bed charges), a child of a chargeable age pays the charge of their age band. Free children never need an extra bed. When "Children use standard places" is on, children use the standard places the adults leave, the child with the highest charge first. Quotes, bills and the WhatsApp chatbot show the lines as "Extra bed – adult" and "Extra bed – child (age 6–12)".
+* **Add or remove GST in one click.** Villa & pricing > Taxes has **Remove GST** / **Add GST** (the same setting as Resort configuration > Charge GST). Without GST, new quotes and bookings have no tax and the WhatsApp quote no longer says "including GST". Bookings already made keep their GST; the tax rules stay for when GST is added again.
+* **Change the guest's name for WhatsApp bookings.** The WhatsApp profile name is only the first guess. In the WhatsApp inbox, **Edit name** next to the guest's name changes the name bookings are made in; **Make booking** also lets staff change it before holding. On WhatsApp, the chatbot's quote says whose name the booking will be in, and the guest can reply **NAME** and the full name (or "my name is ...") to change it before replying YES.
+* Database change 0027: table `child_age_charges`.
+
 ## Release 1.7.0 (12 December 2026)
 Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux (on the Linux server the tool is not on the PATH: `sudo bash /opt/lakshmi-resort/deploy/linux/lakshmi update`). The update makes a backup, then applies database change 0026 when the api starts. No new settings are needed: staff sessions are signed with a key derived from `GUEST_TOKEN_SECRET`. The Android apps are unchanged (keep the 1.6.0 apps).
 

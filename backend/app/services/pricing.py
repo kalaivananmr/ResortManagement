@@ -28,7 +28,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.models import Resort, ResortConfiguration
-from app.models_booking import GuestChargeRule, PricingRule, Room, SpecialDate, TaxRule
+from app.models_booking import ChildAgeCharge, GuestChargeRule, PricingRule, Room, SpecialDate, TaxRule
 from app.services.config_service import effective_config
 from app.services.occupancy import classify
 
@@ -85,6 +85,13 @@ class PriceList:
             select(GuestChargeRule).where(GuestChargeRule.resort_id == resort_id,
                                           GuestChargeRule.is_active.is_(True)),
             GuestChargeRule, as_of)))
+        # 14 Dec 2026: what children pay by age (an extra bed per night; 0 = free)
+        self.child_bands = sorted(db.scalars(_current(
+            select(ChildAgeCharge).where(ChildAgeCharge.resort_id == resort_id, ChildAgeCharge.is_active.is_(True)),
+            ChildAgeCharge, as_of)), key=lambda b: (b.age_from, b.id))
+
+    def child_band(self, age: int) -> ChildAgeCharge | None:
+        return next((b for b in self.child_bands if b.age_from <= age <= b.age_to), None)
 
     def root(self, special_id: int | None) -> int | None:
         """Special dates are versioned: a rule points at one version; match it to the version
@@ -197,29 +204,45 @@ def _local_now(resort: Resort) -> datetime:
     return datetime.now(ZoneInfo(resort.timezone))
 
 
-def classify_guests(cfg: ResortConfiguration, adults: int, child_ages: list[int]) -> dict:
-    """A4: a 'child' entered with an age above child_max_age is counted as an adult (A16-29c)."""
+def classify_guests(cfg: ResortConfiguration, adults: int, child_ages: list[int], pl: "PriceList | None" = None) -> dict:
+    """A4: a 'child' entered with an age above child_max_age is counted as an adult (A16-29c).
+
+    14 Dec 2026: with child age bands set (Villa & pricing), a child's band says what the child pays for an
+    extra bed per night; a band charging 0 is free. A child no band covers (or with no bands at all) is free up
+    to free_child_max_age and above it pays the CHILD extra-guest charge, as before."""
     guests = [{"guest_type": "ADULT", "age": None} for _ in range(adults)]
     guests += [{"guest_type": classify(a, cfg.child_max_age), "age": a} for a in child_ages]
     n_adults = sum(g["guest_type"] == "ADULT" for g in guests)
     kids = [g["age"] for g in guests if g["guest_type"] == "CHILD"]
-    free = [a for a in kids if cfg.free_child_max_age is not None and a <= cfg.free_child_max_age]
+    chargeable: list[dict] = []
+    free = 0
+    for a in kids:
+        band = pl.child_band(a) if pl is not None else None
+        if band is not None:
+            if band.charge_per_night <= 0:
+                free += 1
+            else:
+                chargeable.append({"age": a, "band": band})
+        elif cfg.free_child_max_age is not None and a <= cfg.free_child_max_age:
+            free += 1
+        else:
+            chargeable.append({"age": a, "band": None})
     return {"guests": guests, "adults": n_adults, "children": len(kids), "child_ages": kids,
-            "free_children": len(free), "chargeable_children": len(kids) - len(free),
+            "free_children": free, "chargeable_children": len(chargeable), "chargeable": chargeable,
             "total": len(guests)}
 
 
-def extra_guests(cfg: ResortConfiguration, g: dict, standard: int) -> tuple[int, int]:
-    """Item 9 (decided): guests above the standard count pay per night. Adults take the
-    standard places first; children use the places left only if the administrator says
-    children count towards the standard (children_count_in_standard)."""
+def extra_guests(cfg: ResortConfiguration, g: dict, standard: int) -> tuple[int, list[dict]]:
+    """Item 9 (decided): guests above the standard count pay per night for an extra bed. Adults take the
+    standard places first; children of a chargeable age use the places left only if the administrator says
+    children count towards the standard (children_count_in_standard). Free children never need an extra bed.
+    The children charged most take the places left first, so the guest pays the least."""
     extra_adults = max(0, g["adults"] - standard)
+    kids = sorted(g.get("chargeable") or [], key=lambda c: -(c["band"].charge_per_night if c["band"] else 0))
     if cfg.children_count_in_standard:
         left = max(0, standard - g["adults"])
-        extra_children = max(0, g["chargeable_children"] - left)
-    else:
-        extra_children = g["chargeable_children"]
-    return extra_adults, extra_children
+        return extra_adults, kids[left:]
+    return extra_adults, kids
 
 
 def validate_stay(db: Session, resort: Resort, cfg: ResortConfiguration, req: StayRequest,
@@ -321,11 +344,11 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
         validate_stay(db, resort, None, req, [], {}, [])  # raises the date error
     cfg = effective_config(db, resort.id, req.check_in)
     rooms, whole = resolve_rooms(db, resort.id, req, cfg)
-    g = classify_guests(cfg, req.adults, req.child_ages)
+    pl = PriceList(db, resort.id, as_of)
+    g = classify_guests(cfg, req.adults, req.child_ages, pl)
     errors: list[str] = []
     validate_stay(db, resort, cfg, req, rooms, g, errors, booking_window, whole=whole)
 
-    pl = PriceList(db, resort.id, as_of)
     # 9 Dec 2026: with GST switched off in the configuration no tax rule is applied (and none is needed).
     tax_rules = list(db.scalars(select(TaxRule).where(TaxRule.resort_id == resort.id))) if cfg.gst_enabled else []
     # 9 Dec 2026: a booking is allowed without any tax rule; a line no rule applies to is not taxed.
@@ -365,19 +388,41 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
                 min_nights_needed = max(min_nights_needed, rule.min_nights or 0)
                 night_lines.append(_line(night, "ROOM_NIGHT", f"{room.room_name} – {describe_rule(rule, pl.special_for(rule))}",
                                          room.id, 1, rule.nightly_rate, rule.id))
-        ea, ec = extra_guests(cfg, g, standard)
-        extra_summary = {"standard_guest_count": standard, "extra_adults": ea, "extra_children": ec}
-        for gtype, count, label in (("ADULT", ea, "Extra adult"), ("CHILD", ec, "Extra child")):
-            if count <= 0:
-                continue
-            rule = pl.guest_charge(gtype, night)
+        ea, extra_kids = extra_guests(cfg, g, standard)
+        extra_summary = {"standard_guest_count": standard, "extra_adults": ea, "extra_children": len(extra_kids),
+                         "extra_beds": ea + len(extra_kids)}
+        above = f"above standard occupancy of {standard}"
+        if ea > 0:
+            rule = pl.guest_charge("ADULT", night)
             if rule is None:
-                errors.append(f"No extra-guest charge is set for {gtype.lower()}s on {night.isoformat()}")
-                continue
-            qty = max(0, count - (rule.included_guest_count or 0))
-            if qty:
-                night_lines.append(_line(night, f"EXTRA_{gtype}", f"{label} × {qty} above standard occupancy of {standard}",
-                                         None, qty, rule.charge_per_guest, None))
+                errors.append(f"No extra-bed charge is set for adults on {night.isoformat()}")
+            else:
+                qty = max(0, ea - (rule.included_guest_count or 0))
+                if qty:
+                    night_lines.append(_line(night, "EXTRA_ADULT", f"Extra bed – adult × {qty} {above}",
+                                             None, qty, rule.charge_per_guest, None))
+        banded: dict[int, list] = {}
+        unbanded = 0
+        for c in extra_kids:
+            if c["band"] is not None:
+                banded.setdefault(c["band"].id, []).append(c)
+            else:
+                unbanded += 1
+        for kids in banded.values():         # 14 Dec 2026: the child's age band sets the charge
+            band = kids[0]["band"]
+            ages = band.label or (f"age {band.age_from}" if band.age_from == band.age_to
+                                  else f"age {band.age_from}–{band.age_to}")
+            night_lines.append(_line(night, "EXTRA_CHILD", f"Extra bed – child ({ages}) × {len(kids)} {above}",
+                                     None, len(kids), band.charge_per_night, None))
+        if unbanded:
+            rule = pl.guest_charge("CHILD", night)
+            if rule is None:
+                errors.append(f"No extra-bed charge is set for children on {night.isoformat()}")
+            else:
+                qty = max(0, unbanded - (rule.included_guest_count or 0))
+                if qty:
+                    night_lines.append(_line(night, "EXTRA_CHILD", f"Extra bed – child × {qty} {above}",
+                                             None, qty, rule.charge_per_guest, None))
         per_night.append((night, night_lines, package))
 
     # D-34: one discount on the stay charges (rooms and extra guests), before tax; food is not discounted.

@@ -134,7 +134,15 @@ def inbound(db: Session, resort: Resort, m: dict, name: str | None) -> int | Non
         _reply(db, resort, conv, mid, [chatbot.bot_text(db, resort, "BOT_NON_TEXT")])
         return conv.id
     else:
-        out = chatbot.respond(db, resort, conv.bot_context, body)
+        ctx = dict(conv.bot_context or {})
+        known = db.execute(text("SELECT full_name FROM resort_app.customers WHERE id = :c"),
+                           {"c": conv.customer_id}).scalar()
+        ctx["guest_name"] = known if known and known != "WhatsApp guest" else None
+        out = chatbot.respond(db, resort, ctx, body)
+    if out.guest_name:                                   # 14 Dec 2026: the guest changed the booking name
+        set_guest_name(db, resort, conv.id, out.guest_name, None)
+        if out.context is not None:
+            out.context["guest_name"] = out.guest_name
     if out.consent is not None:                          # A12.3: opt-in recorded before business messages
         messaging.record_consent(db, conv.customer_id, out.consent, "WHATSAPP")
     db.execute(text("UPDATE resort_app.whatsapp_conversations SET bot_context = CAST(:c AS jsonb) WHERE id = :i"),
@@ -490,6 +498,22 @@ def staff_reply(db: Session, resort: Resort, cid: int, body: str, actor: int) ->
                                  "approved template message instead (for example a payment link).")
     _reply(db, resort, c, None, [body.strip()], event="STAFF_REPLY", user_id=actor)
     db.execute(text("UPDATE resort_app.whatsapp_conversations SET updated_at = now() WHERE id = :i"), {"i": cid})
+    return conversation(db, resort, cid)
+
+
+def set_guest_name(db: Session, resort: Resort, cid: int, name: str, actor: int | None) -> dict:
+    """14 Dec 2026: the name the guest's bookings are made in, changed by the guest (NAME ...) or by staff. The
+    WhatsApp profile name is only the first guess."""
+    name = " ".join((name or "").split())
+    if len(name) < 2:
+        raise HTTPException(422, "Enter the guest's full name")
+    c = _get(db, cid, lock=True)
+    before = db.execute(text("SELECT full_name FROM resort_app.customers WHERE id = :c"), {"c": c.customer_id}).scalar()
+    db.execute(text("UPDATE resort_app.customers SET full_name = :n, updated_at = now() WHERE id = :c"),
+               {"n": name[:160], "c": c.customer_id})
+    write_audit(db, resort_id=resort.id, actor_user_id=actor if actor is not None else bot_user_id(db, resort),
+                entity_name="customers", entity_id=c.customer_id, action="UPDATE_NAME",
+                before={"full_name": before}, after={"full_name": name[:160]})
     return conversation(db, resort, cid)
 
 

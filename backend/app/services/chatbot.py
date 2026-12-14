@@ -223,6 +223,22 @@ class Outcome:
     reserve: dict | None = None         # 12 Dec 2026: the guest said YES to a quote: hold these dates
     upi_ref: str | None = None          # 12 Dec 2026: the guest sent the UPI reference after paying by the QR code
     documents: list[dict] | None = None  # 12 Dec 2026: PDFs sent after the replies (the house rules with a quote)
+    guest_name: str | None = None       # 14 Dec 2026: the guest changed the name the booking is made in
+
+
+# 14 Dec 2026: "NAME Ravi Kumar" or "my name is Ravi Kumar" changes the name the booking is made in
+NAME_CMD = re.compile(r"^\s*(?:(?i:name)\s*[:\-]|NAME|Name|(?i:my\s+name\s+is)|(?i:booking\s+name(?:\s+is)?\s*[:\-]?))"
+                      r"\s*([A-Za-z][A-Za-z .'\-]{1,79})\s*$")
+
+
+def guest_name(message: str) -> str | None:
+    m = NAME_CMD.match(message or "")
+    if not m or (m.group(1).split()[0].lower() in ("of", "for", "the", "is")):
+        return None
+    name = " ".join(m.group(1).split()).strip(" .-'")
+    if len(name) < 2:
+        return None
+    return name.title() if name.islower() or name.isupper() else name
 
 
 def _fmt(d: date) -> str:
@@ -257,6 +273,12 @@ def respond(db: Session, resort: Resort, ctx: dict, message: str) -> Outcome:
         return Outcome([], consent=True, context=ctx, reserve=offer)
     if OPT_IN.match(t):
         return Outcome([bot_text(db, resort, "BOT_OPT_IN_CONFIRMED")], consent=True, context=ctx)
+    new_name = guest_name(message)
+    if new_name:
+        ctx["misses"] = 0
+        more = " Reply YES to reserve the dates I quoted." if offer else ""
+        return Outcome([f"Thank you. The booking will be made in the name {new_name}.{more}"], context=ctx,
+                       guest_name=new_name)
     ref = upi_reference(t)
     if ref:
         ctx["misses"] = 0
@@ -499,12 +521,19 @@ def _quote(db: Session, resort: Resort, ctx: dict, s: dict, ages: list[int]) -> 
     link = f"{settings.public_web_url}/book?{urlencode(params)}"
     from app.services.terms_service import fmt_inr
     held = cfg.payment_link_validity_minutes or cfg.hold_duration_minutes
+    rounded = ', rounded to the nearest ₹10' if q['rounding_adjustment'] else ''
+    if q["tax_total"]:
+        price_text = (f"Price: {fmt_inr(q['total'])} in total, including GST ({fmt_inr(q['subtotal'])} + "
+                      f"{fmt_inr(q['tax_total'])} tax{rounded}).")
+    else:          # 14 Dec 2026: GST removed in the configuration
+        price_text = f"Price: {fmt_inr(q['total'])} in total{f' ({rounded[2:]})' if rounded else ''}."
     reply = (f"{names} {'is' if whole or len(chosen) == 1 else 'are'} available {when} ({q['nights']} "
              f"night{'s' if q['nights'] != 1 else ''}) for {_guests(adults, ages)}.\n"
-             f"Price: {fmt_inr(q['total'])} in total, including GST ({fmt_inr(q['subtotal'])} + "
-             f"{fmt_inr(q['tax_total'])} tax{', rounded to the nearest ₹10' if q['rounding_adjustment'] else ''}).\n"
+             f"{price_text}\n"
              f"Reply YES to reserve these dates now: I will hold them for you for {held} minutes and send the "
              f"payment details. By reserving you accept our booking terms and house rules (the PDF below).\n"
+             f"The booking will be in {'the name ' + ctx['guest_name'] if ctx.get('guest_name') else 'your WhatsApp profile name'}; "
+             f"to use another name, send NAME and the full name (for example: NAME Ravi Kumar).\n"
              f"Or book on our website:\n{link}\n"
              f"Reply STAFF if you would like our team to help.")
     ctx["offer"] = {"check_in": ci.isoformat(), "check_out": co.isoformat(), "adults": adults, "ages": ages,

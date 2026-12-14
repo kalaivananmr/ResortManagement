@@ -56,6 +56,9 @@ PHASE2_TABLES = {
     # 12 Dec 2026 UPI payment screenshots (migration 0025)
     "payment_proofs": {"id", "resort_id", "booking_id", "payment_id", "conversation_id", "provider_media_id",
                        "mime_type", "content", "read_reference", "read_amount", "ocr_text", "created_at"},
+    # 14 Dec 2026 child charges by age band (migration 0027)
+    "child_age_charges": {"id", "resort_id", "age_from", "age_to", "charge_per_night", "label", "is_active",
+                          "recorded_at", "superseded_at", "supersedes_id"},
     # 10 Dec 2026 mobile apps (migration 0022)
     "app_keys": {"id", "resort_id", "app_code", "user_id", "key_hash", "key_hint", "created_by_user_id", "created_at",
                  "revoked_at", "revoked_by_user_id", "last_used_at"},
@@ -126,7 +129,7 @@ def test_schema_matches_consolidated_spec(runtime_tx):
     assert set(actual) == set(expected), f"table mismatch: {set(actual) ^ set(expected)}"
     for t, cols in expected.items():
         assert actual[t] == cols, f"{t}: {actual[t] ^ cols}"
-    assert len(actual) == 65    # + payment_proofs (migration 0025)
+    assert len(actual) == 66    # + child_age_charges (migration 0027)
 
 
 def test_api_connects_as_non_owner_runtime_role(runtime_tx):

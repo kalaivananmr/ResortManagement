@@ -262,6 +262,20 @@ def update_config(db: Session, resort: Resort, config_id: int, values: ConfigVal
     return cfg
 
 
+def set_gst(db: Session, resort: Resort, enabled: bool, actor_id: int) -> dict:
+    """14 Dec 2026: add or remove GST in one step (Villa & pricing > Taxes). Changes the configuration in force
+    today; bookings already made keep the GST they were priced with."""
+    cfg = effective_config(db, resort.id)
+    if cfg.gst_enabled != enabled:
+        cfg.gst_enabled = enabled
+        cfg.updated_at = datetime.now(timezone.utc)
+        db.flush()
+        write_audit(db, resort_id=resort.id, actor_user_id=actor_id, entity_name="resort_configuration",
+                    entity_id=cfg.id, action="UPDATE", before={"gst_enabled": not enabled},
+                    after={"gst_enabled": enabled})
+    return {"gst_enabled": cfg.gst_enabled, "configuration_id": cfg.id}
+
+
 def create_version(db: Session, resort: Resort, values: ConfigValues, effective_from: date,
                    effective_to: date | None, close_previous: bool, actor_id: int) -> ResortConfiguration:
     if effective_to and effective_to < effective_from:

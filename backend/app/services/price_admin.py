@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Resort
-from app.models_booking import GuestChargeRule, PricingRule, Room, RoomType, SpecialDate, TaxRule
+from app.models_booking import ChildAgeCharge, GuestChargeRule, PricingRule, Room, RoomType, SpecialDate, TaxRule
 from app.services.audit import changed_only, write_audit
 from app.services.pricing import DAY_NAMES, PriceList, active_rooms, first_shared_night, nights_of
 
@@ -437,6 +437,74 @@ def retire_guest_charge(db: Session, resort: Resort, rid: int, actor: int):
     return r
 
 
+# ---------------------------------------------------------------- child charges by age (14 Dec 2026)
+
+BAND_FIELDS = ["age_from", "age_to", "charge_per_night", "label"]
+
+
+class ChildAgeChargeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    age_from: int = Field(ge=0, le=17)
+    age_to: int = Field(ge=0, le=17)
+    charge_per_night: Decimal = Field(ge=0, max_digits=12, decimal_places=2)   # 0 = free
+    label: str | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def _ages(self):
+        if self.age_to < self.age_from:
+            raise ValueError("'Age to' is below 'age from'")
+        self.label = (self.label or "").strip() or None
+        return self
+
+
+def band_out(b: ChildAgeCharge) -> dict:
+    return {"id": b.id, **_row(b, BAND_FIELDS), "free": b.charge_per_night <= 0, "recorded_at": b.recorded_at,
+            "superseded_at": b.superseded_at, "supersedes_id": b.supersedes_id}
+
+
+def child_bands(db: Session, resort: Resort) -> dict:
+    from app.services.config_service import effective_config
+    cfg = effective_config(db, resort.id)
+    return {"child_max_age": cfg.child_max_age, "free_child_max_age": cfg.free_child_max_age,
+            "bands": [band_out(b) for b in PriceList(db, resort.id, _now()).child_bands]}
+
+
+def save_child_band(db: Session, resort: Resort, body: ChildAgeChargeIn, actor: int, replace_id: int | None = None):
+    from app.services.config_service import effective_config
+    old = None
+    if replace_id:
+        old = db.get(ChildAgeCharge, replace_id)
+        if old is None or old.resort_id != resort.id or old.superseded_at is not None:
+            raise HTTPException(404, "Child age charge not found (or it was replaced)")
+    cfg = effective_config(db, resort.id)
+    if body.age_to > cfg.child_max_age:
+        raise HTTPException(422, f"Guests older than {cfg.child_max_age} are charged as adults (Configuration: "
+                                 f"child maximum age); end the band at {cfg.child_max_age} or below")
+    for o in PriceList(db, resort.id, _now()).child_bands:
+        if o.id != (old.id if old else None) and o.age_from <= body.age_to and body.age_from <= o.age_to:
+            raise HTTPException(409, f"Ages {o.age_from}–{o.age_to} already have a charge; edit that band instead")
+    now = _now()
+    if old:
+        old.superseded_at = now
+    b = ChildAgeCharge(resort_id=resort.id, is_active=True, recorded_at=now, supersedes_id=old.id if old else None,
+                       **body.model_dump())
+    db.add(b)
+    db.flush()
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="child_age_charges", entity_id=b.id,
+                action="SUPERSEDE" if old else "CREATE", before=band_out(old) if old else None, after=band_out(b))
+    return b
+
+
+def retire_child_band(db: Session, resort: Resort, bid: int, actor: int):
+    b = db.get(ChildAgeCharge, bid)
+    if b is None or b.resort_id != resort.id or b.superseded_at is not None:
+        raise HTTPException(404, "Child age charge not found")
+    b.superseded_at = _now()
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="child_age_charges", entity_id=b.id,
+                action="RETIRE", before={"superseded_at": None}, after={"superseded_at": b.superseded_at})
+    return b
+
+
 # ---------------------------------------------------------------- taxes (item 8, A10)
 
 TAX_FIELDS = ["tax_name", "tax_rate", "calculation_mode", "applies_to", "valid_from", "valid_to",
@@ -540,12 +608,14 @@ def price_list_view(db: Session, resort: Resort, as_of: datetime, start: date, d
             "rooms": [{"id": r.id, "name": r.room_name} for r in rooms], "nights": out,
             "rules": [rule_out(r, names) for r in sorted(pl.rules, key=lambda x: (x.room_id or 0, -x.priority))],
             "special_dates": [special_out(s) for s in sorted(pl.specials.values(), key=lambda s: s.start_date)],
-            "guest_charges": [guest_out(g) for g in pl.guest_rules]}
+            "guest_charges": [guest_out(g) for g in pl.guest_rules],
+            "child_bands": [band_out(b) for b in pl.child_bands]}
 
 
 def history(db: Session, resort: Resort, kind: str) -> list[dict]:
     model, out = {"pricing_rules": (PricingRule, rule_out), "special_dates": (SpecialDate, special_out),
-                  "guest_charge_rules": (GuestChargeRule, guest_out)}[kind]
+                  "guest_charge_rules": (GuestChargeRule, guest_out),
+                  "child_age_charges": (ChildAgeCharge, band_out)}[kind]
     return [out(x) for x in db.scalars(select(model).where(model.resort_id == resort.id).order_by(model.id))]
 
 

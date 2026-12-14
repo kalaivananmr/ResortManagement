@@ -48,6 +48,7 @@ export function WhatsAppInbox() {
   const ref = useScrollIntoView<HTMLDivElement>(msg?.text)
   const staff = useApi<{ id: number; display_name: string }[]>('/api/staff/whatsapp/staff-members')
   const [assignTo, setAssignTo] = useState('')
+  const [nameEdit, setNameEdit] = useState<string | null>(null)
   const load = async (id: number) => setD(await get<Detail>(`/api/staff/whatsapp/${id}`))
   useEffect(() => { if (sel) load(sel) }, [sel])
   useEffect(() => {
@@ -73,7 +74,7 @@ export function WhatsAppInbox() {
         <div className="panel wa-list" data-testid="wa-list">
           {list.data?.length === 0 && <p className="subtitle">No conversations.</p>}
           {list.data?.map((c) => (
-            <button key={c.id} className={`wa-item ${sel === c.id ? 'on' : ''}`} data-testid={`wa-conv-${c.mobile}`} onClick={() => { setSel(c.id); setMsg(null) }}>
+            <button key={c.id} className={`wa-item ${sel === c.id ? 'on' : ''}`} data-testid={`wa-conv-${c.mobile}`} onClick={() => { setSel(c.id); setMsg(null); setNameEdit(null) }}>
               <div className="row" style={{ justifyContent: 'space-between' }}><strong>{c.guest ?? c.mobile}</strong>{badge(c.state)}</div>
               <small>{c.mobile}{c.handover_reason ? ` · ${REASONS[c.handover_reason] ?? c.handover_reason}` : ''}</small>
               <div className="wa-last">{c.last_message}</div>
@@ -85,7 +86,15 @@ export function WhatsAppInbox() {
             <>
               {msg && <div ref={ref} className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="wa-message">{msg.text}</div>}
               <div className="row" style={{ justifyContent: 'space-between' }}>
-                <div><h2 style={{ margin: 0 }}>{d.guest ?? d.mobile}</h2><small>{d.mobile} · {d.opted_in ? 'opted in to WhatsApp updates' : 'no WhatsApp opt-in'}</small></div>
+                <div>{nameEdit === null
+                  ? <h2 style={{ margin: 0 }}><span data-testid="wa-guest-name">{d.guest ?? d.mobile}</span>{' '}
+                      <button className="secondary" style={{ padding: '2px 8px', fontSize: '.8rem', verticalAlign: 'middle' }} data-testid="wa-edit-name" title="Correct the name the booking is made in" onClick={() => setNameEdit(d.guest ?? '')}>Edit name</button></h2>
+                  : <div className="row">
+                      <input data-testid="wa-name-input" value={nameEdit} onChange={(e) => setNameEdit(e.target.value)} placeholder="Guest's full name" />
+                      <button data-testid="wa-name-save" disabled={nameEdit.trim().length < 2} onClick={async () => { if (await act('name', { full_name: nameEdit.trim() }, 'Name saved: bookings are made in this name.')) setNameEdit(null) }}>Save</button>
+                      <button className="secondary" onClick={() => setNameEdit(null)}>Cancel</button>
+                    </div>}
+                  <small>{d.mobile} · {d.opted_in ? 'opted in to WhatsApp updates' : 'no WhatsApp opt-in'}</small></div>
                 <div data-testid="wa-state">{badge(d.state)}</div>
               </div>
               <div className="cards" style={{ margin: '10px 0' }}>

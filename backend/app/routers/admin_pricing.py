@@ -78,7 +78,7 @@ def price_list(start: date, days: int = Query(14, ge=1, le=62), as_of: datetime 
 
 @router.get("/history/{kind}")
 def price_history(kind: str, db: Session = Depends(get_db)):
-    if kind not in ("pricing_rules", "special_dates", "guest_charge_rules"):
+    if kind not in ("pricing_rules", "special_dates", "guest_charge_rules", "child_age_charges"):
         from fastapi import HTTPException
         raise HTTPException(404, "Unknown history")
     return pa.history(db, get_resort(db), kind)
@@ -128,6 +128,47 @@ def edit_guest_charge(rid: int, body: pa.GuestChargeIn, db: Session = Depends(ge
 @router.delete("/guest-charges/{rid}")
 def retire_guest_charge(rid: int, db: Session = Depends(get_db), user: CurrentUser = Manage):
     return pa.guest_out(pa.retire_guest_charge(db, get_resort(db), rid, user.user_id))
+
+
+class GstIn(BaseModel):
+    gst_enabled: bool
+
+
+@router.get("/gst")
+def gst(db: Session = Depends(get_db)):
+    from app.services.config_service import effective_config
+    cfg = effective_config(db, get_resort(db).id)
+    return {"gst_enabled": cfg.gst_enabled, "configuration_id": cfg.id}
+
+
+@router.put("/gst")
+def set_gst(body: GstIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    """14 Dec 2026: add or remove GST on new quotes and bookings."""
+    from app.services.config_service import set_gst as _set
+    return _set(db, get_resort(db), body.gst_enabled, user.user_id)
+
+
+# ---------- 14 Dec 2026: what children pay by age (extra bed per night; 0 = free) ----------
+
+@router.get("/child-age-charges")
+def child_age_charges(db: Session = Depends(get_db)):
+    return pa.child_bands(db, get_resort(db))
+
+
+@router.post("/child-age-charges", status_code=201)
+def add_child_age_charge(body: pa.ChildAgeChargeIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.band_out(pa.save_child_band(db, get_resort(db), body, user.user_id))
+
+
+@router.put("/child-age-charges/{bid}")
+def edit_child_age_charge(bid: int, body: pa.ChildAgeChargeIn, db: Session = Depends(get_db),
+                          user: CurrentUser = Manage):
+    return pa.band_out(pa.save_child_band(db, get_resort(db), body, user.user_id, bid))
+
+
+@router.delete("/child-age-charges/{bid}")
+def retire_child_age_charge(bid: int, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    return pa.band_out(pa.retire_child_band(db, get_resort(db), bid, user.user_id))
 
 
 @router.get("/tax-rules")

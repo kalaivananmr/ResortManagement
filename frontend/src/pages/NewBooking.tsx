@@ -86,7 +86,7 @@ export default function NewBooking() {
         <div className="panel">
           <h2>Guest</h2>
           <div className="grid">
-            <label className="field"><span className="lbl">Full name</span>
+            <label className="field"><span className="lbl">Full name{enquiryId ? ' (from the enquiry: correct it if needed)' : ''}</span>
               <input data-testid="g-name" value={guest.full_name} onChange={(e) => setGuest({ ...guest, full_name: e.target.value })} /></label>
             <label className="field"><span className="lbl">Mobile</span>
               <input data-testid="g-mobile" value={guest.mobile} onChange={(e) => setGuest({ ...guest, mobile: e.target.value })} /></label>

@@ -61,7 +61,7 @@ def test_itemised_breakdown_and_validity(client, R):
 def test_extra_adults_above_standard_occupancy(client, R):
     """Item 9: 4 adults in a room with standard occupancy 2 -> 2 extra adults x 750."""
     q = quote(client, stay(night(TUE, 32), rooms=[R["R1"]], adults=4))
-    assert q["occupancy"] == {"standard_guest_count": 2, "extra_adults": 2, "extra_children": 0}
+    assert q["occupancy"] == {"standard_guest_count": 2, "extra_adults": 2, "extra_children": 0, "extra_beds": 2}
     extra = next(ln for ln in q["lines"] if ln["line_type"] == "EXTRA_ADULT")
     assert amt(extra["quantity"]) == 2 and amt(extra["line_total"]) == D("1500")
     assert amt(q["total"]) == D("5780")                               # 5,775.00 rounded half up

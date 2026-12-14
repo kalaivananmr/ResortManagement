@@ -15,6 +15,8 @@ type PriceList = {
   nights: { date: string; day: string; rooms: Record<string, { rate: number; rule: string; min_nights: number | null } | null>; whole_resort: { rate: number; rule: string } | null; extra_adult: number | null; extra_child: number | null }[]
   rules: Rule[]; special_dates: Special[]; guest_charges: GuestCharge[]
 }
+type Band = { id: number; age_from: number; age_to: number; charge_per_night: number; label: string | null; free: boolean }
+type Bands = { child_max_age: number; free_child_max_age: number | null; bands: Band[] }
 type Tax = { id: number; tax_name: string; tax_rate: number; applies_to: string; valid_from: string; valid_to: string | null; taxable_value_min: number | null; taxable_value_max: number | null; sac_code: string | null; is_active: boolean }
 
 const RULE_KEYS = ['rule_name', 'rule_type', 'priority', 'valid_from', 'valid_to', 'day_of_week', 'nightly_rate', 'special_date_id', 'min_nights', 'room_id'] as const
@@ -29,6 +31,8 @@ export default function Pricing() {
   const taxes = useApi<Tax[]>('/api/admin/tax-rules')
   const cfgs = useApi<{ current_id: number; versions: { id: number; gst_enabled: boolean }[] }>('/api/admin/configuration')
   const gstOff = cfgs.data?.versions.find((v) => v.id === cfgs.data!.current_id)?.gst_enabled === false
+  const bands = useApi<Bands>('/api/admin/child-age-charges')
+  const [newBand, setNewBand] = useState({ age_from: '', age_to: '', charge_per_night: '', label: '' })
   // 9 Dec 2026: the villa is let only as a whole; rooms and room rates are no longer shown.
   const brand = useBranding()
   const villa = `Whole ${(brand?.property_type ?? 'villa').toLowerCase()}`
@@ -42,7 +46,7 @@ export default function Pricing() {
     try {
       await fn()
       setMsg({ ok: true, text: ok })
-      pl.reload(); taxes.reload()
+      pl.reload(); taxes.reload(); bands.reload(); cfgs.reload()
     } catch (e) {
       setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` })
     }
@@ -71,7 +75,7 @@ export default function Pricing() {
               <thead><tr><th>Rate per night</th>{pl.data.nights.map((n) => <th key={n.date}>{n.day.slice(0, 3)}<br />{fmtDate(n.date).split(',')[1]}</th>)}</tr></thead>
               <tbody>
                 <tr><td><strong>{villa}</strong></td>{pl.data.nights.map((n) => <td key={n.date} title={n.whole_resort?.rule}>{n.whole_resort ? inr(n.whole_resort.rate) : '—'}</td>)}</tr>
-                <tr><td>Extra adult / child</td>{pl.data.nights.map((n) => <td key={n.date}><small>{inr(n.extra_adult)} / {inr(n.extra_child)}</small></td>)}</tr>
+                <tr><td>Extra bed adult / child</td>{pl.data.nights.map((n) => <td key={n.date}><small>{inr(n.extra_adult)} / {inr(n.extra_child)}</small></td>)}</tr>
               </tbody>
             </table>
           </div>
@@ -140,7 +144,8 @@ export default function Pricing() {
             <button className="secondary" onClick={() => run(() => send('POST', '/api/admin/special-dates', newSpecial), 'Special date added.')}>Add special date</button>
           </div>
 
-          <h2 style={{ marginTop: 22 }}>Extra-guest charges (per guest per night, above standard occupancy)</h2>
+          <h2 style={{ marginTop: 22 }}>Extra bed charges (per guest per night, above standard occupancy)</h2>
+          <p className="subtitle">Guests above the standard occupancy (Resort configuration) need an extra bed: each adult pays the ADULT charge, each child of a chargeable age pays the charge of their age band below (or the CHILD charge when no band covers the age).</p>
           <table data-testid="guest-charges"><thead><tr><th>#</th><th>Guest type</th><th>Name</th><th>From</th><th className="num">Charge</th><th>Change</th></tr></thead>
             <tbody>{pl.data.guest_charges.map((g) => (
               <tr key={g.id}><td>{g.id}</td><td>{g.guest_type}</td><td>{g.rule_name}</td><td>{g.valid_from}</td><td className="num">{inr(g.charge_per_guest)}</td>
@@ -148,12 +153,43 @@ export default function Pricing() {
                   <button className="secondary" data-testid={`gc-save-${g.guest_type}`} disabled={!rates[-g.id]} onClick={() => run(() => send('PUT', `/api/admin/guest-charges/${g.id}`, {
                     rule_name: g.rule_name, guest_type: g.guest_type, included_guest_count: g.included_guest_count, valid_from: g.valid_from, valid_to: g.valid_to, charge_per_guest: rates[-g.id] }), 'Extra-guest charge changed.')}>Save</button></div></td></tr>
             ))}</tbody></table>
+
+          <h2 style={{ marginTop: 22 }}>Child charges by age</h2>
+          <p className="subtitle">What a child pays per night for an extra bed, by age. Charge 0 = free (a free child never counts as an extra guest). Guests older than {bands.data?.child_max_age ?? '…'} are adults (Resort configuration &gt; Child maximum age).{bands.data && bands.data.bands.length === 0 ? ` No bands yet: children are free up to age ${bands.data.free_child_max_age ?? '—'} and pay the CHILD charge above it.` : ''}</p>
+          {bands.error && <ErrorPanel error={bands.error} />}
+          <table data-testid="child-bands"><thead><tr><th>Ages</th><th>Label</th><th className="num">Per night</th><th>Change</th><th /></tr></thead>
+            <tbody>{bands.data?.bands.map((b) => (
+              <tr key={b.id} data-testid={`band-${b.age_from}-${b.age_to}`}><td>{b.age_from === b.age_to ? b.age_from : `${b.age_from} – ${b.age_to}`} years</td><td>{b.label ?? '—'}</td>
+                <td className="num">{b.free ? <span className="badge ok">Free</span> : inr(b.charge_per_night)}</td>
+                <td><div className="row"><input style={{ width: 90 }} data-testid={`band-input-${b.id}`} value={rates[-100000 - b.id] ?? ''} placeholder={String(b.charge_per_night)} onChange={(e) => setRates({ ...rates, [-100000 - b.id]: e.target.value })} />
+                  <button className="secondary" data-testid={`band-save-${b.id}`} disabled={!rates[-100000 - b.id]} onClick={() => run(() => send('PUT', `/api/admin/child-age-charges/${b.id}`, {
+                    age_from: b.age_from, age_to: b.age_to, label: b.label, charge_per_night: rates[-100000 - b.id] }), 'Child charge changed.')}>Save</button></div></td>
+                <td><button className="secondary" data-testid={`band-remove-${b.id}`} onClick={() => run(() => send('DELETE', `/api/admin/child-age-charges/${b.id}`, undefined), 'Age band removed (kept in the history).')}>Remove</button></td></tr>
+            ))}</tbody></table>
+          <div className="row" style={{ marginTop: 10 }}>
+            <input data-testid="band-from" placeholder="Age from" style={{ width: 90 }} value={newBand.age_from} onChange={(e) => setNewBand({ ...newBand, age_from: e.target.value })} />
+            <input data-testid="band-to" placeholder="Age to" style={{ width: 90 }} value={newBand.age_to} onChange={(e) => setNewBand({ ...newBand, age_to: e.target.value })} />
+            <input data-testid="band-charge" placeholder="₹ per night (0 = free)" style={{ width: 170 }} value={newBand.charge_per_night} onChange={(e) => setNewBand({ ...newBand, charge_per_night: e.target.value })} />
+            <input data-testid="band-label" placeholder="Label (optional)" value={newBand.label} onChange={(e) => setNewBand({ ...newBand, label: e.target.value })} />
+            <button className="secondary" data-testid="band-add" disabled={newBand.age_from === '' || newBand.age_to === '' || newBand.charge_per_night === ''}
+              onClick={async () => { await run(() => send('POST', '/api/admin/child-age-charges', { age_from: Number(newBand.age_from), age_to: Number(newBand.age_to), charge_per_night: newBand.charge_per_night, label: newBand.label || null }), 'Age band added.'); setNewBand({ age_from: '', age_to: '', charge_per_night: '', label: '' }) }}>Add age band</button>
+          </div>
         </div>
       )}
 
       <div className="panel">
         <h2>Taxes (added on top of the price)</h2>
-        {gstOff && <div className="banner warn" data-testid="gst-off">GST is switched off (Resort configuration &gt; Charge GST): no tax is added to new quotes and bookings.</div>}
+        <div className="row" style={{ margin: '6px 0 10px', alignItems: 'center' }} data-testid="gst-switch">
+          <strong>GST on new quotes and bookings:</strong>
+          <span className={`badge ${gstOff ? 'bad' : 'ok'}`} data-testid="gst-state">{cfgs.data ? (gstOff ? 'Removed (no GST)' : 'Added') : '…'}</span>
+          {cfgs.data && (gstOff
+            ? <button data-testid="gst-add" onClick={() => run(() => send('PUT', '/api/admin/gst', { gst_enabled: true }), 'GST added: new quotes and bookings include GST.')}>Add GST</button>
+            : <button className="secondary" data-testid="gst-remove" onClick={() => {
+                if (window.confirm('Remove GST from new quotes and bookings? Bookings already made keep their GST. The tax rules below stay for when GST is added again.'))
+                  run(() => send('PUT', '/api/admin/gst', { gst_enabled: false }), 'GST removed: new quotes and bookings have no GST.')
+              }}>Remove GST</button>)}
+        </div>
+        {gstOff && <div className="banner warn" data-testid="gst-off">GST is switched off (also under Resort configuration &gt; Charge GST): no tax is added to new quotes and bookings.</div>}
         <p className="subtitle">The band is chosen on the value per night. To change a rate, end the old rule and add a new one from the change date. Rates to be confirmed by the accountant (open item 8).</p>
         {taxes.error && <ErrorPanel error={taxes.error} />}
         <table data-testid="tax-table"><thead><tr><th>#</th><th>Tax</th><th>Rate</th><th>Applies to</th><th>Band (per night)</th><th>Valid</th><th>SAC</th><th>Status</th><th /></tr></thead>

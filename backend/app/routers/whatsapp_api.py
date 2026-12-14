@@ -64,6 +64,10 @@ async def webhook(request: Request, x_hub_signature_256: str | None = Header(def
 
 # ---------------------------------------------------------------- staff inbox
 
+class NameIn(BaseModel):
+    full_name: str = Field(min_length=2, max_length=160)
+
+
 class AssignIn(BaseModel):
     user_id: int
     reason: str | None = Field(default=None, max_length=200)
@@ -120,6 +124,12 @@ def reply(cid: int, body: ReplyIn, db: Session = Depends(get_db), user: CurrentU
     messaging.dispatch(db, channel="WHATSAPP")
     db.commit()
     return whatsapp.conversation(db, get_resort(db), cid)
+
+
+@staff.post("/{cid}/name")
+def guest_name(cid: int, body: NameIn, db: Session = Depends(get_db), user: CurrentUser = Depends(manage)):
+    """14 Dec 2026: correct the guest's name before booking (the WhatsApp profile name is often a nickname)."""
+    return whatsapp.set_guest_name(db, get_resort(db), cid, body.full_name, user.user_id)
 
 
 @staff.post("/{cid}/return-to-bot")
