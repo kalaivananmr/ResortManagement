@@ -1,4 +1,4 @@
-import { currentUser } from './auth'
+import { accessToken } from './auth'
 
 export const BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8010'
 
@@ -15,8 +15,8 @@ export const isApp = (): boolean => appKey() !== ''
 export async function authHeaders(): Promise<Record<string, string>> {
   const key = appKey()
   if (key) return { 'X-App-Key': key }
-  const user = await currentUser()
-  return user ? { Authorization: `Bearer ${user.access_token}` } : {}
+  const token = await accessToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
 /** Print the page; in the apps, Android's print screen (which also saves a PDF to send on WhatsApp). */

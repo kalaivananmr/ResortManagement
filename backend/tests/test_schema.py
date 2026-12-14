@@ -105,6 +105,7 @@ PHASE2_COLUMNS = {
                 "property_type", "whole_property_capacity", "upi_ids",   # v1.1 CR-1, CR-3
                 "payment_check_mobile"},   # 12 Dec 2026 payment check on WhatsApp (migration 0025)
     "refunds": {"refund_type"},
+    "users": {"username", "password_hash"},     # 12 Dec 2026 local staff sign-in (migration 0026)
     "invoices": {"refund_id", "printed_count"},
 }
 

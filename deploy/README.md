@@ -2,6 +2,17 @@
 
 **Start with `Lakshmi_Resort_Deployment_Guide_v1.2.docx` in this folder.** It is written for the person at the resort and covers everything step by step. This page is a short summary for a technician.
 
+## Release 1.7.0 (12 December 2026)
+Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux (on the Linux server the tool is not on the PATH: `sudo bash /opt/lakshmi-resort/deploy/linux/lakshmi update`). The update makes a backup, then applies database change 0026 when the api starts. No new settings are needed: staff sessions are signed with a key derived from `GUEST_TOKEN_SECRET`. The Android apps are unchanged (keep the 1.6.0 apps).
+
+* **Staff sign in without Keycloak.** Staff other than administrators sign in on the portal's login page with a user name and password kept by the application. Every new staff member starts with the password **`muttram@1`**; they can change it with **Change password** in the top bar. Administrators keep signing in through Keycloak with the authenticator app (**Administrator sign-in** button), and an account with the Administrator role is refused at the staff sign-in.
+* **Add a staff member always works.** Administration > User access configuration > Add a staff member no longer needs the Keycloak link for Front desk, Reservations and Accounts. Creating an Administrator still needs it.
+* **Reset password.** In the Menus per user table, **Reset password** under a staff member sets the password back to `muttram@1`.
+* **Delete user.** In the same table, **Delete user** under a person stops their sign-in at once and frees the user name. A user who never did anything is removed; a user whose name is on bookings, payments or the audit log is switched off instead, so those records keep the name. An administrator cannot delete their own account or the last administrator; deleting an administrator also deletes their Keycloak account when the Keycloak link is set up.
+* Staff who already have Keycloak accounts keep working through Administrator sign-in until they are added again with the new sign-in (delete the old entry, then add them).
+* Ten wrong passwords for one user name (or thirty from one address) in 15 minutes block further tries for 15 minutes. Sign-ins, password changes, resets and deletions are in the audit log.
+* Database change 0026: `users.username`, `users.password_hash`, unique index on the user name (case ignored).
+
 ## Release 1.6.0 (13 December 2026)
 Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. The update makes a backup, then applies database change 0025 when the api starts (and 0024 if the server is still on 1.4.0 or older). The api image now includes Tesseract OCR (to read payment screenshots), so the first update takes a little longer. No new settings are needed in the settings file.
 

@@ -2,7 +2,7 @@
 // The menus come from the server's menu registry, so menus added in later versions appear here automatically.
 import { Fragment, useEffect, useState } from 'react'
 import { ApiError, send } from '../api'
-import { ErrorPanel, Page, fmtDateTime, useApi, useScrollIntoView } from '../ui'
+import { ErrorPanel, Page, fmtDateTime, useApi, useMe, useScrollIntoView } from '../ui'
 
 type Resp = {
   roles: { id: number; code: string; name: string }[]
@@ -14,15 +14,18 @@ type Resp = {
 type Cell = { default: boolean; override: boolean | null; has: boolean; locked: boolean }
 type UA = {
   menus: { code: string; label: string; group: string; path: string; default_text: string; grantable: boolean; removable: boolean }[]
-  users: { id: number; display_name: string; email: string | null; roles: string[]; menus: Record<string, Cell> }[]
+  users: { id: number; display_name: string; email: string | null; roles: string[]; menus: Record<string, Cell>
+    username: string | null; local_sign_in: boolean }[]
   guests_hidden: number
   can_create_staff: boolean
   staff_roles: string[]
+  default_password: string
 }
 
 export default function Access() {
   const { data, error, reload } = useApi<Resp>('/api/admin/access')
   const ua = useApi<UA>('/api/admin/user-access')
+  const me = useMe()
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const ref = useScrollIntoView<HTMLDivElement>(msg?.text)
   const [busy, setBusy] = useState('')
@@ -48,13 +51,38 @@ export default function Access() {
       setBusy('')
     }
   }
+  const resetPassword = async (userId: number, name: string) => {
+    if (!window.confirm(`Set the password of ${name} back to the default (${ua.data!.default_password})?`)) return
+    setMsg(null)
+    try {
+      const r = await send<{ username: string; password: string }>('POST', `/api/admin/staff-users/${userId}/reset-password`, {})
+      setMsg({ ok: true, text: `${name} can now sign in as ${r.username} with the password ${r.password}.` })
+    } catch (e) {
+      setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` })
+    }
+  }
+  const deleteUser = async (userId: number, name: string) => {
+    if (!window.confirm(`Delete ${name}? They can no longer sign in. Bookings and payments they handled keep their name.`)) return
+    setMsg(null)
+    setBusy(`${userId}`)
+    try {
+      await send('DELETE', `/api/admin/staff-users/${userId}`, {})
+      setMsg({ ok: true, text: `${name} deleted. The change is in the audit log.` })
+      ua.reload()
+      reload()
+    } catch (e) {
+      setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` })
+    } finally {
+      setBusy('')
+    }
+  }
   const groups = ua.data.menus.reduce<string[]>((a, m) => (a.includes(m.group) ? a : [...a, m.group]), [])
 
   return (
     <Page title="User access configuration"
       subtitle="Tick a box to give a user that menu; untick it to take the menu away. Each user starts with the menus of their role; a changed box is marked. Every menu, including menus added in later versions, is listed here.">
       {msg && <div ref={ref} className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="ua-message">{msg.text}</div>}
-      <AddStaff enabled={ua.data.can_create_staff} roles={ua.data.staff_roles} onCreated={() => { ua.reload(); reload() }} />
+      <AddStaff enabled={ua.data.can_create_staff} roles={ua.data.staff_roles} defaultPassword={ua.data.default_password} onCreated={() => { ua.reload(); reload() }} />
       <div className="panel">
         <h2>Menus per user</h2>
         <div className="legend" style={{ marginBottom: 10 }}>
@@ -70,6 +98,12 @@ export default function Access() {
                 {ua.data.users.map((u) => (
                   <th key={u.id} style={{ textAlign: 'center' }} data-testid={`ua-user-${u.id}`}>
                     {u.display_name}<br /><small>{u.roles.join(', ')}</small>
+                    {u.local_sign_in && <><br /><small className="mono">{u.username}</small><br />
+                      <button className="link" data-testid={`ua-reset-pw-${u.id}`} onClick={() => resetPassword(u.id, u.display_name)}>
+                        Reset password</button></>}
+                    {u.id !== me.user_id && <><br />
+                      <button className="link" style={{ color: 'var(--bad, #b00020)' }} data-testid={`ua-delete-${u.id}`} disabled={busy !== ''}
+                        onClick={() => deleteUser(u.id, u.display_name)}>Delete user</button></>}
                     {Object.values(u.menus).some((c) => c.override !== null) && (
                       <><br /><button className="link" data-testid={`ua-reset-${u.id}`} disabled={busy !== ''}
                         onClick={() => change(u.id, u.display_name, Object.fromEntries(Object.entries(u.menus)
@@ -151,20 +185,21 @@ export default function Access() {
 
 const ROLE_LABEL: Record<string, string> = { RESERVATIONS: 'Reservations', FRONT_DESK: 'Front desk', ACCOUNTS: 'Accounts', ADMIN: 'Administrator' }
 
-/** CR-11 (8 Dec 2026): the administrator adds a staff member. The temporary password is shown once; at the first
- *  sign-in the person chooses a new password and sets up the authenticator app. */
-function AddStaff({ enabled, roles, onCreated }: { enabled: boolean; roles: string[]; onCreated: () => void }) {
+/** CR-11 (8 Dec 2026), changed 12 Dec 2026: the administrator adds a staff member. Staff sign in with the default
+ *  password (no authenticator app) and can change it; a new administrator still gets a Keycloak account with a
+ *  temporary password and the authenticator app. */
+function AddStaff({ enabled, roles, defaultPassword, onCreated }: { enabled: boolean; roles: string[]; defaultPassword: string; onCreated: () => void }) {
   const blank = { username: '', first_name: '', last_name: '', email: '', role: 'FRONT_DESK' }
   const [f, setF] = useState(blank)
   const [busy, setBusy] = useState(false)
-  const [done, setDone] = useState<{ username: string; name: string; password: string } | null>(null)
+  const [done, setDone] = useState<{ username: string; name: string; password: string; local: boolean } | null>(null)
   const [err, setErr] = useState('')
   const valid = /^[A-Za-z0-9._-]{3,40}$/.test(f.username) && f.first_name.trim() !== ''
   const create = async () => {
     setBusy(true); setErr(''); setDone(null)
     try {
-      const r = await send<{ username: string; temporary_password: string; user: { display_name: string } }>('POST', '/api/admin/staff-users', { ...f, email: f.email.trim() || null })
-      setDone({ username: r.username, name: r.user.display_name, password: r.temporary_password })
+      const r = await send<{ username: string; temporary_password: string; local_sign_in: boolean; user: { display_name: string } }>('POST', '/api/admin/staff-users', { ...f, email: f.email.trim() || null })
+      setDone({ username: r.username, name: r.user.display_name, password: r.temporary_password, local: r.local_sign_in })
       setF(blank)
       onCreated()
     } catch (e) {
@@ -182,13 +217,19 @@ function AddStaff({ enabled, roles, onCreated }: { enabled: boolean; roles: stri
       ) : (
         <>
           {err && <div className="banner bad" data-testid="add-staff-error">{err}</div>}
-          {done && (
+          {done && (done.local ? (
             <div className="banner ok" data-testid="add-staff-done">
-              {done.name} can now sign in as <strong>{done.username}</strong> with the temporary password{' '}
+              {done.name} can now sign in as <strong>{done.username}</strong> with the password{' '}
+              <strong className="mono" data-testid="add-staff-password">{done.password}</strong>. They can change it with
+              Change password at the top of the page.
+            </div>
+          ) : (
+            <div className="banner ok" data-testid="add-staff-done">
+              {done.name} can now use Administrator sign-in as <strong>{done.username}</strong> with the temporary password{' '}
               <strong className="mono" data-testid="add-staff-password">{done.password}</strong>. Give it in person; it is shown only now.
               At the first sign-in they choose their own password and scan a QR code with an authenticator app.
             </div>
-          )}
+          ))}
           <div className="row" style={{ alignItems: 'flex-end' }}>
             <label className="field"><span className="lbl">User name</span>
               <input data-testid="as-username" value={f.username} placeholder="e.g. meena.r" autoComplete="off" onChange={(e) => setF({ ...f, username: e.target.value.trim() })} /></label>
@@ -203,7 +244,9 @@ function AddStaff({ enabled, roles, onCreated }: { enabled: boolean; roles: stri
                 {roles.map((r) => <option key={r} value={r}>{ROLE_LABEL[r] ?? r}</option>)}</select></label>
             <button data-testid="as-create" disabled={!valid || busy} onClick={create}>Add staff member</button>
           </div>
-          <small>User name: letters, digits, dot or dash, no spaces. The menus of the role apply; change them below.</small>
+          <small>User name: letters, digits, dot or dash, no spaces. Staff sign in with the password{' '}
+            <span className="mono">{defaultPassword}</span> (no authenticator app); administrators use Administrator sign-in.
+            The menus of the role apply; change them below.</small>
         </>
       )}
     </div>

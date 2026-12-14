@@ -1,7 +1,8 @@
 """Authentication and authorisation.
 
-* Identity: OIDC access tokens issued by Keycloak (B3.3). Staff MFA (TOTP) is
-  enforced by the identity provider; passwords never reach this service (B6.4).
+* Identity: administrators (and guests' older accounts) use OIDC access tokens issued by Keycloak (B3.3), with
+  MFA (TOTP) enforced by the identity provider. Since 12 Dec 2026 other staff sign in with a user name and
+  password kept by this service (app/services/local_auth.py), without Keycloak.
 * Authorisation: realm roles from the token are synchronised to `user_roles`;
   permissions come from `role_permissions` in the database (B6.12.4), so the
   permission matrix is data, not code.
@@ -34,6 +35,7 @@ class CurrentUser:
     permissions: set[str] = field(default_factory=set)
     menus: set[str] = field(default_factory=set)     # CR-2: menus this user can open
     app: str | None = None                            # 10 Dec 2026: OWNER / FRONT_DESK Android app (no sign-in)
+    local: bool = False                               # 12 Dec 2026: signed in with the service's own password
 
     @property
     def is_employee(self) -> bool:
@@ -101,7 +103,27 @@ def _sync_user(db: Session, resort: Resort, claims: dict) -> CurrentUser:
     for rid in current - wanted:
         db.query(UserRole).filter_by(user_id=user.id, role_id=rid).delete()
     db.flush()
+    return _build_user(db, resort, user, roles, wanted, claims.get("preferred_username", subject))
 
+
+def _local_user(db: Session, resort: Resort, token: str) -> CurrentUser:
+    """12 Dec 2026: a staff member signed in with the booking service's own password (no Keycloak). The roles are
+    the ones the administrator gave in the database; an administrator role is never accepted this way."""
+    from app.services import local_auth
+    user = db.get(User, local_auth.decode_token(token))
+    if user is None or user.resort_id != resort.id or user.password_hash is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This sign-in is no longer valid; sign in again")
+    if not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "User account is deactivated")
+    roles = db.scalars(select(Role).where(Role.resort_id == resort.id)).all()
+    wanted = set(db.scalars(select(UserRole.role_id).where(UserRole.user_id == user.id)).all())
+    wanted -= {r.id for r in roles if r.role_code == "ADMIN"}
+    out = _build_user(db, resort, user, roles, wanted, user.username or user.identity_provider_subject)
+    out.local = True
+    return out
+
+
+def _build_user(db: Session, resort: Resort, user: User, roles, wanted: set[int], username: str) -> CurrentUser:
     perms = set(
         db.scalars(
             select(Permission.permission_code)
@@ -118,10 +140,10 @@ def _sync_user(db: Session, resort: Resort, claims: dict) -> CurrentUser:
     return CurrentUser(
         user_id=user.id,
         resort_id=resort.id,
-        subject=subject,
-        username=claims.get("preferred_username", subject),
-        display_name=display,
-        email=claims.get("email"),
+        subject=user.identity_provider_subject,
+        username=username,
+        display_name=user.display_name,
+        email=user.email,
         roles=role_codes,
         permissions=perms | access.extra_permissions,
         menus=access.menus,
@@ -146,8 +168,12 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> Current
         auth = request.headers.get("Authorization", "")
         if not auth.lower().startswith("bearer "):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing bearer token")
-        claims = decode_token(auth[7:].strip())
-        user = _sync_user(db, get_resort(db), claims)
+        from app.services import local_auth
+        token = auth[7:].strip()
+        if local_auth.is_local_token(token):
+            user = _local_user(db, get_resort(db), token)
+        else:
+            user = _sync_user(db, get_resort(db), decode_token(token))
         request.state.user = user
     if menus.path_allowed(request.url.path, user.menus) is False:
         owners = " or ".join(m.label for m in menus.menus_for_path(request.url.path))

@@ -9,6 +9,8 @@ export type Me = {
   roles: string[]
   permissions: string[]
   is_employee: boolean
+  /** 12 Dec 2026: signed in with the application's own password (not the administrator's Keycloak sign-in). */
+  local_sign_in?: boolean
   /** CR-2: menus this user can open (registry order) and the pages of the menus they cannot. */
   menus: MenuItem[]
   denied_paths: string[]

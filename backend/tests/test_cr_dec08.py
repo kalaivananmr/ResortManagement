@@ -12,7 +12,6 @@ from decimal import Decimal
 
 import pytest
 
-from app.services import keycloak_admin
 from tests.booking_helpers import THU, TUE, guest_token, night, room_ids
 from tests.conftest import editable
 from tests.pay_helpers import order_id, pay, scalar, sql, start
@@ -182,14 +181,71 @@ def test_cr11_admin_creates_a_staff_account_and_sees_it_at_once(client, h):
     r = client.post("/api/admin/staff-users", json=body, headers=h["admin1"])
     assert r.status_code == 201, r.text
     out = r.json()
-    try:
-        assert len(out["temporary_password"]) >= 10 and out["user"]["roles"] == ["FRONT_DESK"]
-        listed = client.get("/api/admin/user-access", headers=h["admin1"]).json()["users"]
-        assert "Kavya Desk" in [u["display_name"] for u in listed]          # visible before the first sign-in
-        again = client.post("/api/admin/staff-users", json=body, headers=h["admin1"])
-        assert again.status_code == 409
-        assert scalar("SELECT count(*) FROM resort_app.audit_logs WHERE action = 'STAFF_USER_CREATED' "
-                      "AND after_data->>'username' = 'cr11.front.desk'") == 1
-    finally:
-        subject = scalar("SELECT identity_provider_subject FROM resort_app.users WHERE display_name = 'Kavya Desk'")
-        keycloak_admin.delete_user(subject)
+    # 12 Dec 2026: staff get this application's own sign-in with the default password, no Keycloak account.
+    assert out["temporary_password"] == "muttram@1" and out["local_sign_in"] is True
+    assert out["user"]["roles"] == ["FRONT_DESK"]
+    listed = client.get("/api/admin/user-access", headers=h["admin1"]).json()["users"]
+    assert "Kavya Desk" in [u["display_name"] for u in listed]          # visible before the first sign-in
+    again = client.post("/api/admin/staff-users", json={**body, "username": "CR11.Front.Desk"}, headers=h["admin1"])
+    assert again.status_code == 409
+    assert scalar("SELECT count(*) FROM resort_app.audit_logs WHERE action = 'STAFF_USER_CREATED' "
+                  "AND after_data->>'username' = 'cr11.front.desk'") == 1
+
+
+def test_admin_deletes_a_staff_user(client, h):
+    """Release 1.7.0: a user who never acted is removed; one who signed in (audit log) is switched off. Either
+    way the sign-in stops and the user name is free again."""
+    def create(name):
+        r = client.post("/api/admin/staff-users", headers=h["admin1"],
+                        json={"username": name, "first_name": "Del", "last_name": name, "email": "", "role": "ACCOUNTS"})
+        assert r.status_code == 201, r.text
+        return r.json()["user"]["id"]
+    fresh = create("del.fresh")
+    assert client.delete(f"/api/admin/staff-users/{fresh}", headers=h["reservations1"]).status_code == 403
+    r = client.delete(f"/api/admin/staff-users/{fresh}", headers=h["admin1"])
+    assert r.status_code == 200 and r.json()["removed"] is True, r.text
+    assert scalar("SELECT count(*) FROM resort_app.users WHERE id = :i", i=fresh) == 0
+
+    used = create("del.used")
+    tok = client.post("/api/auth/login", json={"username": "del.used", "password": "muttram@1"}).json()["access_token"]
+    r = client.delete(f"/api/admin/staff-users/{used}", headers=h["admin1"])
+    assert r.status_code == 200 and r.json()["removed"] is False, r.text
+    assert client.get("/api/me", headers={"Authorization": f"Bearer {tok}"}).status_code in (401, 403)
+    assert client.post("/api/auth/login", json={"username": "del.used", "password": "muttram@1"}).status_code == 401
+    ids = [u["id"] for u in client.get("/api/admin/user-access", headers=h["admin1"]).json()["users"]]
+    assert used not in ids and fresh not in ids
+    create("del.used")                                                   # the name can be used again
+    me = client.get("/api/me", headers=h["admin1"]).json()["user_id"]
+    assert client.delete(f"/api/admin/staff-users/{me}", headers=h["admin1"]).status_code == 422
+    assert scalar("SELECT count(*) FROM resort_app.audit_logs WHERE action = 'STAFF_USER_DELETED'") >= 2
+
+
+def test_staff_sign_in_with_the_default_password_without_keycloak(client, h):
+    body = {"username": "local.desk", "first_name": "Ravi", "last_name": "Local", "email": "", "role": "FRONT_DESK"}
+    created = client.post("/api/admin/staff-users", json=body, headers=h["admin1"])
+    assert created.status_code == 201, created.text
+    uid = created.json()["user"]["id"]
+    assert client.post("/api/auth/login", json={"username": "local.desk", "password": "wrong"}).status_code == 401
+    r = client.post("/api/auth/login", json={"username": "Local.Desk", "password": "muttram@1"})
+    assert r.status_code == 200, r.text
+    hl = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    me = client.get("/api/me", headers=hl).json()
+    assert me["roles"] == ["FRONT_DESK"] and me["local_sign_in"] is True and me["display_name"] == "Ravi Local"
+    assert client.get("/api/admin/user-access", headers=hl).status_code == 403          # still not an administrator
+    # The person changes the password; the administrator can set it back to the default.
+    ch = client.post("/api/auth/change-password", headers=hl,
+                     json={"current_password": "muttram@1", "new_password": "Desk-pass-2026"})
+    assert ch.status_code == 200, ch.text
+    assert client.post("/api/auth/login", json={"username": "local.desk", "password": "muttram@1"}).status_code == 401
+    assert client.post("/api/auth/login", json={"username": "local.desk", "password": "Desk-pass-2026"}).status_code == 200
+    assert client.post(f"/api/admin/staff-users/{uid}/reset-password", headers=h["reservations1"]).status_code == 403
+    rs = client.post(f"/api/admin/staff-users/{uid}/reset-password", headers=h["admin1"])
+    assert rs.status_code == 200 and rs.json()["password"] == "muttram@1"
+    assert client.post("/api/auth/login", json={"username": "local.desk", "password": "muttram@1"}).status_code == 200
+    # Keycloak administrators have no password here; a forged token is refused.
+    assert client.post("/api/auth/change-password", headers=h["admin1"],
+                       json={"current_password": "x", "new_password": "12345678"}).status_code == 409
+    assert client.get("/api/me", headers={"Authorization": "Bearer " + r.json()["access_token"][:-4] + "AAAA"}).status_code == 401
+    sql("UPDATE resort_app.users SET is_active = FALSE WHERE id = :i", i=uid)
+    assert client.get("/api/me", headers=hl).status_code == 403                         # switched off at once
+    assert client.post("/api/auth/login", json={"username": "local.desk", "password": "muttram@1"}).status_code == 403

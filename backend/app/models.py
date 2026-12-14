@@ -130,6 +130,9 @@ class User(Base):
     email: Mapped[str | None]
     is_active: Mapped[bool]
     created_at: Mapped[datetime]
+    # 12 Dec 2026: staff other than administrators sign in with these (no Keycloak account). See local_auth.
+    username: Mapped[str | None] = mapped_column(default=None)
+    password_hash: Mapped[str | None] = mapped_column(default=None)
 
 
 class Role(Base):
