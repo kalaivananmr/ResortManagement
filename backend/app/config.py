@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     guest_token_minutes: int = 30
     sms_provider: str = "dummy"        # no SMS provider chosen yet: the dummy sender logs instead of sending
     otp_dev_echo: bool = False         # TEST ENVIRONMENTS ONLY: return the code in the API response
+    # 15 Dec 2026: the guest's OTP can go by WhatsApp instead of SMS. "whatsapp" sends the approved Meta
+    # AUTHENTICATION template (WHATSAPP_OTP_TEMPLATE, with a copy-code button) from the resort's WhatsApp number.
+    otp_channel: str = "sms"           # "sms" or "whatsapp"
+    whatsapp_otp_template: str = "otp_code_v1"
+    whatsapp_otp_language: str = "en"
 
     hold_expiry_interval_seconds: int = 30  # B8.10: expire holds every 30-60 s
     outbox_interval_seconds: int = 5        # B8.10: outbox dispatcher every 5-10 s

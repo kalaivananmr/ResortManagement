@@ -54,16 +54,31 @@ def _hash(challenge_id: int, code: str) -> str:
 
 
 def _send(db: Session, resort: Resort, ch: OtpChallenge, code: str, minutes: int) -> sms.SmsResult:
-    """Send the code by SMS and record the message in the notification outbox (without the code)."""
-    text_ = (f"{resort.name}: your booking verification code is {code}. "
-             f"It is valid for {minutes} minutes. Do not share it with anyone.")
-    result = sms.provider().send(ch.mobile_e164, text_)
+    """Send the code (by SMS, or by WhatsApp when OTP_CHANNEL=whatsapp) and record the message in the
+    notification outbox (without the code)."""
+    if ch.delivery_channel == "WHATSAPP":
+        from app.services import messaging
+        wa = messaging.whatsapp_sender()
+        try:
+            msg_id = wa.send_auth_code(ch.mobile_e164, settings.whatsapp_otp_template, code,
+                                       settings.whatsapp_otp_language)
+        except Exception as exc:  # pragma: no cover - depends on Meta
+            log.warning("WhatsApp OTP to %s failed: %s", sms.mask(ch.mobile_e164), exc)
+            raise HTTPException(502, "We could not send the code on WhatsApp. Check that this number uses "
+                                     "WhatsApp and try again.") from exc
+        result = sms.SmsResult(provider=wa.name, message_id=msg_id, delivered=wa.name == "meta")
+        template = settings.whatsapp_otp_template
+    else:
+        text_ = (f"{resort.name}: your booking verification code is {code}. "
+                 f"It is valid for {minutes} minutes. Do not share it with anyone.")
+        result = sms.provider().send(ch.mobile_e164, text_)
+        template = "OTP_CODE"
     db.execute(sa_text(
         "INSERT INTO resort_app.notifications (resort_id, event_code, channel, dedupe_key, payload, status, "
-        "attempts, provider_message_id, sent_at) VALUES (:r, 'OTP_CODE', 'SMS', :k, CAST(:p AS jsonb), 'SENT', 1, "
+        "attempts, provider_message_id, sent_at) VALUES (:r, 'OTP_CODE', :c, :k, CAST(:p AS jsonb), 'SENT', 1, "
         ":m, now())"),
-        {"r": resort.id, "k": f"otp:{ch.id}:SMS", "m": result.message_id,
-         "p": json.dumps({"to": sms.mask(ch.mobile_e164), "provider": result.provider, "template": "OTP_CODE",
+        {"r": resort.id, "c": ch.delivery_channel, "k": f"otp:{ch.id}:{ch.delivery_channel}", "m": result.message_id,
+         "p": json.dumps({"to": sms.mask(ch.mobile_e164), "provider": result.provider, "template": template,
                           "valid_minutes": minutes, "delivered_to_phone": result.delivered})})
     return result
 
@@ -82,7 +97,8 @@ def request_otp(db: Session, resort: Resort, mobile_raw: str, ip: str | None) ->
         if by_ip >= cfg.otp_requests_per_ip_per_hour:
             raise HTTPException(429, "Too many codes requested from this network. Please try again later.")
     now = datetime.now(timezone.utc)
-    ch = OtpChallenge(resort_id=resort.id, mobile_e164=mobile, code_hash="pending", delivery_channel="SMS",
+    channel = "WHATSAPP" if settings.otp_channel.strip().lower() == "whatsapp" else "SMS"
+    ch = OtpChallenge(resort_id=resort.id, mobile_e164=mobile, code_hash="pending", delivery_channel=channel,
                       requested_ip=ip, attempts=0, max_attempts=cfg.otp_max_attempts,
                       expires_at=now + timedelta(minutes=cfg.otp_validity_minutes), created_at=now)
     db.add(ch)
@@ -92,7 +108,7 @@ def request_otp(db: Session, resort: Resort, mobile_raw: str, ip: str | None) ->
     sent = _send(db, resort, ch, code, cfg.otp_validity_minutes)
     out = {"mobile": mobile, "expires_at": ch.expires_at, "valid_minutes": cfg.otp_validity_minutes,
            "max_attempts": ch.max_attempts,
-           "delivery": {"channel": "SMS", "provider": sent.provider, "message_id": sent.message_id,
+           "delivery": {"channel": channel, "provider": sent.provider, "message_id": sent.message_id,
                         "delivered_to_phone": sent.delivered}}
     if settings.otp_dev_echo:
         out["dev_code"] = code  # test environments only (see settings.otp_dev_echo)

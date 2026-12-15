@@ -65,6 +65,8 @@ services:
       WHATSAPP_BOOKING_FLOW_ID: ${WHATSAPP_BOOKING_FLOW_ID:-}
       WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-dev-only-whatsapp-app-secret}
       WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-dev-only-whatsapp-verify-token}
+      OTP_CHANNEL: ${OTP_CHANNEL:-sms}
+      WHATSAPP_OTP_TEMPLATE: ${WHATSAPP_OTP_TEMPLATE:-otp_code_v1}
       KEYCLOAK_BASE_URL: http://keycloak:8080   # CR-8: staff users are created through Keycloak's admin API
       ID_COPY_KEY: ${ID_COPY_KEY:-ZGV2LW9ubHktaWQtY29weS1rZXktY2hhbmdlLW1lITE=}   # dev only: photo-ID copies (D-20)
       PUBLIC_API_URL: http://localhost:8010

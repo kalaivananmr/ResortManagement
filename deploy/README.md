@@ -2,6 +2,13 @@
 
 **Start with `Lakshmi_Resort_Deployment_Guide_v1.2.docx` in this folder.** It is written for the person at the resort and covers everything step by step. This page is a short summary for a technician.
 
+## Release 1.10.0 (15 December 2026)
+Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. No database change.
+
+* **Guest verification code (OTP) by WhatsApp.** The one-time password a guest needs to book online can now be sent to the guest's WhatsApp instead of by SMS, from the resort's WhatsApp number, using Meta's authentication template with a **Copy code** button. WhatsApp allows these at any time (no 24-hour window). The booking page now says where the code was sent. The default is still SMS.
+  * To switch it on, with the real WhatsApp connection: create and get approved an **Authentication** template named `otp_code_v1` (language English, copy-code button) in WhatsApp Manager, then set `OTP_CHANNEL=whatsapp` in the settings file (optionally `WHATSAPP_OTP_TEMPLATE=<other name>`) and restart.
+  * If WhatsApp refuses the message (for example the number does not use WhatsApp), the guest sees "We could not send the code on WhatsApp" and can try again; nothing is sent silently by another channel.
+
 ## Release 1.9.0 (14 December 2026)
 Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux (on the Linux server: `sudo bash /opt/lakshmi-resort/deploy/linux/lakshmi update`). The update makes a backup, then applies database change 0028 when the api starts (and 0026, 0027 if the server is on an older release). No new settings are needed. The Android apps are unchanged (keep the 1.6.0 apps).
 

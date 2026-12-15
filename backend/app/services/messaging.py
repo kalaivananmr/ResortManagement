@@ -85,6 +85,9 @@ class WhatsAppSimulator:
                               image: tuple[bytes, str] | None) -> str:
         return f"wamid.SIM{uuid.uuid4().hex[:20]}"
 
+    def send_auth_code(self, to: str, template: str, code: str, language: str = "en") -> str:
+        return f"wamid.SIM{uuid.uuid4().hex[:20]}"
+
 
 class MetaCloudSender:  # pragma: no cover - needs the resort's Meta Business account (item 11)
     """Meta WhatsApp Cloud API: POST /{phone-number-id}/messages with the system-user access token."""
@@ -172,6 +175,15 @@ class MetaCloudSender:  # pragma: no cover - needs the resort's Meta Business ac
                    "parameters": [{"type": "payload", "payload": b["id"]}]} for i, b in enumerate(buttons[:3])]
         return self._post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "template",
                            "template": {"name": template, "language": {"code": "en"}, "components": comps}})
+
+    def send_auth_code(self, to: str, template: str, code: str, language: str = "en") -> str:
+        """15 Dec 2026: a one-time password by an approved AUTHENTICATION template (copy-code button). Meta
+        allows it at any time (no 24-hour window); the code goes in the body and in the button."""
+        return self._post({"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "template",
+                           "template": {"name": template, "language": {"code": language}, "components": [
+                               {"type": "body", "parameters": [{"type": "text", "text": code}]},
+                               {"type": "button", "sub_type": "url", "index": "0",
+                                "parameters": [{"type": "text", "text": code}]}]}})
 
     def download_media(self, media_id: str) -> tuple[bytes, str]:
         """An image the guest sent (GET /{media-id} gives a short-lived URL; the file needs the same token)."""

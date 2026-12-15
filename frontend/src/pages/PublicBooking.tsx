@@ -73,7 +73,7 @@ function BookingFlow() {
   const [err, setErr] = useState('')
   const [mobile, setMobile] = useState('')
   const [name, setName] = useState('')
-  const [otpInfo, setOtpInfo] = useState<{ dev_code?: string; mobile: string; delivery?: { provider: string; delivered_to_phone: boolean } } | null>(null)
+  const [otpInfo, setOtpInfo] = useState<{ dev_code?: string; mobile: string; delivery?: { channel?: string; provider: string; delivered_to_phone: boolean } } | null>(null)
   const [code, setCode] = useState('')
   const [token, setToken] = useState<string | null>(sessionStorage.getItem('guest_token'))
   const [docs, setDocs] = useState<Docs | null>(null)
@@ -180,7 +180,12 @@ function BookingFlow() {
                       <>
                         {otpInfo.dev_code && (
                           <div className="banner warn" data-testid="dev-code">
-                            Test environment: the code was sent by the dummy SMS sender ({otpInfo.delivery?.provider}) and does not reach your phone. Your code is <strong>{otpInfo.dev_code}</strong>.
+                            Test environment: the code was sent by the {otpInfo.delivery?.channel === 'WHATSAPP' ? 'WhatsApp' : 'SMS'} test sender ({otpInfo.delivery?.provider}) and does not reach your phone. Your code is <strong>{otpInfo.dev_code}</strong>.
+                          </div>
+                        )}
+                        {!otpInfo.dev_code && (
+                          <div className="banner ok" data-testid="otp-sent">
+                            We sent a 6-digit code to {otpInfo.delivery?.channel === 'WHATSAPP' ? 'your WhatsApp' : 'your mobile by SMS'} ({otpInfo.mobile}).
                           </div>
                         )}
                         <div className="row">
