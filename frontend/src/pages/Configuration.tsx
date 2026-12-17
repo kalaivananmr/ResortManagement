@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ApiError, send } from '../api'
 import { ErrorPanel, Page, useApi } from '../ui'
 import RoomsVilla from './RoomsVilla'
+import BookingSources from './BookingSources'
 import { applyBrand, contrastWithWhite, DEFAULT_BRAND, hexToRgb, rememberBrand, rgbToHex, type Rgb } from '../theme'
 
 type Kind = 'int' | 'money' | 'time' | 'bool' | 'select' | 'text'
@@ -282,6 +283,7 @@ export default function Configuration() {
           <button data-testid="create-version" disabled={!newFrom} onClick={createVersion} style={{ marginTop: 18 }}>Create version</button>
         </div>
       </div>
+      <BookingSources />
     </Page>
   )
 }

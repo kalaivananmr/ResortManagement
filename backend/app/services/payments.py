@@ -185,7 +185,9 @@ def _payable(db: Session, resort: Resort, booking: Booking, option: str) -> tupl
             raise HTTPException(422, "Choose ADVANCE or FULL for a new booking")
         current_policy(db, resort.id)   # a booking cannot be confirmed without a policy
         from app.services.pricing import advance_for
-        amount = advance_for(cfg, booking.total_amount) if option == "ADVANCE" else booking.total_amount
+        # 18 Dec 2026: staff may set a different advance on a booking; it is kept as the non-refundable amount.
+        advance = booking.non_refundable_amount if booking.non_refundable_amount else advance_for(cfg, booking.total_amount)
+        amount = advance if option == "ADVANCE" else booking.total_amount
         return option, money(amount), alloc
     if booking.status == "CONFIRMED" and booking.amount_due > 0:
         if option not in ("BALANCE", "ADDITIONAL"):

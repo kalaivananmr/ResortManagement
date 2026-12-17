@@ -5,6 +5,8 @@ Three sources, at most one per booking (the larger one wins):
 - PROMO_CODE rules: the guest (or staff) enters a code;
 - AUTOMATIC rules: offers applied without a code (for example a long stay of 5+ nights);
 - a staff MANUAL discount on a phone or walk-in booking, up to `manual_discount_max_percent` (configuration).
+  18 Dec 2026: staff enter it as a percentage ("10%") or a flat amount ("1000"); a flat amount is capped the same
+  way, as a share of the stay charges.
 A discount reduces the stay charges (rooms and extra guests) before tax; food is not discounted. Every rule is
 capped at its `max_percent` of the stay charges. The booking keeps the rule and the amount in its price snapshot;
 a date or guest change re-applies the same rule (even if it has since ended) to the new stay.
@@ -78,7 +80,8 @@ def amount_for(rule, stay_value: Decimal) -> Decimal:
 
 def choose(db: Session, resort_id: int, cfg, *, check_in: date, nights: int, stay_value: Decimal,
            promo_code: str | None, rule_id: int | None, manual_percent: Decimal | None,
-           errors: list[str], mobile: str | None = None, today: date | None = None) -> dict | None:
+           errors: list[str], mobile: str | None = None, today: date | None = None,
+           manual_flat: Decimal | None = None) -> dict | None:
     """The discount for this stay, or None. Problems are added to `errors` (the quote is then refused)."""
     if stay_value <= 0:
         return None
@@ -106,10 +109,21 @@ def choose(db: Session, resort_id: int, cfg, *, check_in: date, nights: int, sta
             if _why_not(db, r, check_in, nights, today) is None:
                 options.append({"source": "AUTOMATIC", "rule_id": r.id, "code": None, "name": r.rule_name,
                                 "amount": amount_for(r, stay_value)})
-    if manual_percent:
+    if manual_percent or manual_flat:
         cap = cfg.manual_discount_max_percent
         if cap is None:
             errors.append("Manual discounts are switched off (administrator setting)")
+        elif manual_flat:
+            from app.services.terms_service import fmt_inr
+            limit = money(stay_value * cap / 100)
+            if manual_flat > limit:
+                errors.append(f"A manual discount can be at most {pct(cap)}% of the stay charges, "
+                              f"{fmt_inr(limit)} here (administrator setting)")
+            else:
+                share = (Decimal(manual_flat) * 100 / stay_value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                options.append({"source": "MANUAL", "rule_id": None, "code": None,
+                                "name": f"Manual discount {fmt_inr(manual_flat)}", "amount": money(manual_flat),
+                                "percent": max(min(share, Decimal(100)), Decimal("0.01")), "flat": money(manual_flat)})
         elif manual_percent > cap:
             errors.append(f"A manual discount can be at most {pct(cap)}% (administrator setting)")
         else:

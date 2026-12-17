@@ -124,6 +124,8 @@ class Booking(Base):
     discount_code: Mapped[str | None] = mapped_column(default=None)
     manual_discount_percent: Mapped[Decimal | None] = mapped_column(default=None)
     manual_discount_reason: Mapped[str | None] = mapped_column(default=None)
+    manual_discount_flat: Mapped[Decimal | None] = mapped_column(default=None)   # 18 Dec 2026: flat ₹ discount
+    booking_source_id: Mapped[int | None] = mapped_column(default=None)          # 18 Dec 2026: booking source
     discount_by_user_id: Mapped[int | None] = mapped_column(default=None)
     tax_amount: Mapped[Decimal | None]
     total_amount: Mapped[Decimal | None]

@@ -69,7 +69,10 @@ PHASE2_TABLES = {
     "guest_id_documents": {"id", "booking_guest_id", "content_type", "encrypted_content", "size_bytes",
                            "uploaded_by_user_id", "uploaded_at", "delete_after", "purged_at"},
     "security_deposits": {"id", "booking_id", "amount", "method", "reference", "collected_by_user_id", "collected_at",
-                          "status", "deduction", "deduction_reason", "returned_by_user_id", "returned_at"},
+                          "status", "deduction", "deduction_reason", "returned_by_user_id", "returned_at",
+                          "collected_stage", "refund_method", "refund_reference"},     # 18 Dec 2026 (0029)
+    "booking_sources": {"id", "resort_id", "source_name", "channel", "sends_payment_link", "sort_order", "is_active",
+                        "created_at", "updated_at"},                                   # 18 Dec 2026 (0029)
 }
 PHASE2_COLUMNS = {
     "inventory_allocations": {"client_ip", "device_id"},
@@ -77,7 +80,8 @@ PHASE2_COLUMNS = {
                  "discount_rule_id", "discount_code", "manual_discount_percent", "manual_discount_reason",
                  "discount_by_user_id",
                  "package_code",    # 8 Dec 2026 CR-8 corporate package (migration 0017)
-                 "bill_sent_at"},   # 12 Dec 2026 bill sent on WhatsApp (migration 0024)
+                 "bill_sent_at",    # 12 Dec 2026 bill sent on WhatsApp (migration 0024)
+                 "booking_source_id", "manual_discount_flat"},   # 18 Dec 2026 (migration 0029)
     "booking_price_lines": {"room_id", "tax_detail", "amendment_id", "discount_amount"},
     "enquiries": {"booking_id", "request_type", "adults", "child_ages", "room_ids", "whole_resort",
                   "food_requirements", "availability_result", "quoted_total", "quoted_at", "follow_up_at", "remarks",
@@ -130,7 +134,7 @@ def test_schema_matches_consolidated_spec(runtime_tx):
     assert set(actual) == set(expected), f"table mismatch: {set(actual) ^ set(expected)}"
     for t, cols in expected.items():
         assert actual[t] == cols, f"{t}: {actual[t] ^ cols}"
-    assert len(actual) == 66    # + child_age_charges (migration 0027)
+    assert len(actual) == 67    # + booking_sources (migration 0029)
 
 
 def test_api_connects_as_non_owner_runtime_role(runtime_tx):

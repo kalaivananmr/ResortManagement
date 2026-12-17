@@ -8,7 +8,9 @@
   charge is an administrator setting (empty = not offered).
 * D-23: a security deposit can be collected at check-in when the administrator has set an amount, and is
   returned at check-out (with any deduction and its reason). CR-9 (8 Dec 2026): the deposit is optional; the
-  front desk decides per booking.
+  front desk decides per booking. 18 Dec 2026: it can also be taken when the booking is made; the amount is
+  editable (default: the administrator's amount); it is refunded at or after check-out in cash or by UPI.
+* 18 Dec 2026: the name of every guest (children too) is captured at check-in; photo ID stays mandatory for adults.
 * Item 3: a balance due before check-in blocks check-in unless a manager records an exception;
   at check-out anything unpaid becomes a pending bill.
 * D-27: the tax invoice is issued at check-out.
@@ -197,6 +199,13 @@ def check_in(db: Session, resort: Resort, booking: Booking, guests: list[dict], 
     if missing:   # DB-066 / A5.9: photo ID is mandatory for every adult
         raise HTTPException(422, {"message": "Name and photo ID type and number are required for every adult guest",
                                   "guest_ids": missing})
+    unnamed = [gid for gid, row in rows.items()
+               if not (((given.get(gid) or {}).get("name") or "").strip() or (row.guest_name or "").strip())]
+    if unnamed:   # 18 Dec 2026: the name of each guest, children too
+        raise HTTPException(422, {"message": "Enter the name of every guest (children too)", "guest_ids": unnamed})
+    for gid, g in given.items():
+        if g.get("id_type") and not (g.get("id_number") or "").strip():
+            raise HTTPException(422, "Enter the ID number for the photo ID type chosen")
     for gid, g in given.items():
         row = rows.get(gid)
         if row is None:
@@ -220,16 +229,12 @@ def check_in(db: Session, resort: Resort, booking: Booking, guests: list[dict], 
                     entity_id=booking.booking_reference, action="CHECKIN_BALANCE_EXCEPTION", before=None,
                     after={"amount_due": booking.amount_due, "reason": override_reason})
     dep = None
-    if cfg.security_deposit_amount and deposit and deposit.get("method"):   # CR-9: optional
-        if deposit["method"] not in ("CASH", "UPI"):
-            raise HTTPException(422, "The security deposit is taken in cash or by UPI")
-        if deposit["method"] == "UPI" and not deposit.get("reference"):
-            raise HTTPException(422, "Enter the UPI reference of the deposit")
-        dep = db.execute(text(
-            "INSERT INTO resort_app.security_deposits (booking_id, amount, method, reference, collected_by_user_id) "
-            "VALUES (:b, :a, CAST(:m AS resort_app.payment_method), :r, :u) RETURNING id"),
-            {"b": booking.id, "a": cfg.security_deposit_amount, "m": deposit["method"], "r": deposit.get("reference"),
-             "u": actor}).scalar()
+    if deposit and deposit.get("method"):   # CR-9: optional; 18 Dec 2026: amount editable, default the setting
+        amount = deposit.get("amount") or cfg.security_deposit_amount
+        if not amount:
+            raise HTTPException(422, "Enter the security deposit amount")
+        dep = collect_deposit(db, resort, booking, Decimal(amount), deposit["method"], deposit.get("reference"),
+                              actor, stage="CHECK_IN", audit=False)
     transition(db, booking, "CHECKED_IN", actor, "Checked in at the front desk")
     booking.checked_in_at = now()
     db.flush()
@@ -238,6 +243,77 @@ def check_in(db: Session, resort: Resort, booking: Booking, guests: list[dict], 
                 after={"status": "CHECKED_IN", "adults_with_id": sum(1 for r in rows.values() if r.id_document_number),
                        "deposit_id": dep})
     return {"status": booking.status, "checked_in_at": booking.checked_in_at, "deposit_id": dep}
+
+
+# ---------------------------------------------------------------- security deposit (D-23, 18 Dec 2026)
+
+DEPOSIT_TAKEN = ("PENDING_PAYMENT", "CONFIRMED", "CHECKED_IN")
+DEPOSIT_REFUNDABLE = ("CHECKED_OUT", "CANCELLED", "EXPIRED", "NO_SHOW")
+
+
+def collect_deposit(db: Session, resort: Resort, booking: Booking, amount: Decimal, method: str,
+                    reference: str | None, actor: int, *, stage: str, audit: bool = True) -> int:
+    """Take the security deposit, at booking (stage BOOKING) or at check-in (CHECK_IN). One per booking."""
+    if booking.status not in DEPOSIT_TAKEN:
+        raise HTTPException(409, f"A security deposit cannot be taken on a booking that is {booking.status}")
+    if method not in ("CASH", "UPI"):
+        raise HTTPException(422, "The security deposit is taken in cash or by UPI")
+    reference = (reference or "").strip() or None
+    if method == "UPI" and not reference:
+        raise HTTPException(422, "Enter the UPI reference of the deposit")
+    amount = money(amount)
+    if amount <= 0:
+        raise HTTPException(422, "The security deposit must be more than ₹0")
+    if db.execute(text("SELECT 1 FROM resort_app.security_deposits WHERE booking_id = :b"), {"b": booking.id}).first():
+        raise HTTPException(409, "A security deposit has already been taken for this booking")
+    dep = db.execute(text(
+        "INSERT INTO resort_app.security_deposits (booking_id, amount, method, reference, collected_by_user_id, "
+        "collected_stage) VALUES (:b, :a, CAST(:m AS resort_app.payment_method), :r, :u, :s) RETURNING id"),
+        {"b": booking.id, "a": amount, "m": method, "r": reference, "u": actor, "s": stage}).scalar()
+    if audit:
+        write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="security_deposits", entity_id=dep,
+                    action="COLLECT", before=None,
+                    after={"booking": booking.booking_reference, "amount": amount, "method": method,
+                           "reference": reference, "stage": stage})
+    return dep
+
+
+def refund_deposit(db: Session, resort: Resort, booking: Booking, deduction: Decimal, deduction_reason: str | None,
+                   method: str, reference: str | None, actor: int, *, at_check_out: bool = False) -> Decimal:
+    """Refund the deposit, less any deduction, in cash or by UPI (at or after check-out). Returns the amount paid
+    back."""
+    if not at_check_out and booking.status not in DEPOSIT_REFUNDABLE:
+        raise HTTPException(409, "The security deposit is refunded at or after check-out")
+    dep = db.execute(text("SELECT id, amount, status FROM resort_app.security_deposits WHERE booking_id = :b "
+                          "FOR UPDATE"), {"b": booking.id}).first()
+    if dep is None:
+        raise HTTPException(404, "No security deposit was taken for this booking")
+    if dep.status != "HELD":
+        raise HTTPException(409, "The security deposit has already been refunded")
+    deduction = money(deduction or 0)
+    if deduction < 0 or deduction > dep.amount:
+        raise HTTPException(422, f"Deduction must be between ₹0 and the deposit {fmt_inr(dep.amount)}")
+    if deduction > 0 and not (deduction_reason or "").strip():
+        raise HTTPException(422, "Give the reason for the deduction")
+    back = dep.amount - deduction
+    if back > 0:
+        if method not in ("CASH", "UPI"):
+            raise HTTPException(422, "Refund the deposit in cash or by UPI")
+        reference = (reference or "").strip() or None
+        if method == "UPI" and not reference:
+            raise HTTPException(422, "Enter the UPI reference of the deposit refund")
+    else:
+        method, reference = None, None
+    db.execute(text("UPDATE resort_app.security_deposits SET status = 'RETURNED', deduction = :d, "
+                    "deduction_reason = :r, returned_by_user_id = :u, returned_at = now(), "
+                    "refund_method = CAST(:m AS resort_app.payment_method), refund_reference = :ref WHERE id = :i"),
+               {"d": deduction, "r": deduction_reason.strip() if deduction > 0 else None, "u": actor, "i": dep.id,
+                "m": method, "ref": reference})
+    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="security_deposits", entity_id=dep.id,
+                action="REFUND", before={"status": "HELD", "amount": dep.amount},
+                after={"booking": booking.booking_reference, "refunded": back, "deduction": deduction,
+                       "method": method, "reference": reference})
+    return back
 
 
 # ---------------------------------------------------------------- photo ID copies (D-20)
@@ -298,22 +374,18 @@ def id_copies(db: Session, booking: Booking) -> list[dict]:
 # ---------------------------------------------------------------- check-out
 
 def check_out(db: Session, resort: Resort, booking: Booking, deduction: Decimal, deduction_reason: str | None,
-              actor: int) -> dict:
+              actor: int, refund_method: str | None = None, refund_reference: str | None = None) -> dict:
+    """18 Dec 2026: the deposit is refunded now if a refund method (cash or UPI) is given; otherwise it stays
+    held and is refunded after check-out (refund_deposit)."""
     booking = lock(db, booking)
     if booking.status != "CHECKED_IN":
         transition(db, booking, "CHECKED_OUT", actor, "")     # raises
     dep = db.execute(text("SELECT id, amount, status FROM resort_app.security_deposits WHERE booking_id = :b"),
                      {"b": booking.id}).first()
     returned = None
-    if dep and dep.status == "HELD":
-        if deduction < 0 or deduction > dep.amount:
-            raise HTTPException(422, f"Deduction must be between ₹0 and the deposit {fmt_inr(dep.amount)}")
-        if deduction > 0 and not (deduction_reason or "").strip():
-            raise HTTPException(422, "Give the reason for the deduction")
-        db.execute(text("UPDATE resort_app.security_deposits SET status = 'RETURNED', deduction = :d, "
-                        "deduction_reason = :r, returned_by_user_id = :u, returned_at = now() WHERE id = :i"),
-                   {"d": deduction, "r": deduction_reason if deduction > 0 else None, "u": actor, "i": dep.id})
-        returned = dep.amount - deduction
+    if dep and dep.status == "HELD" and (refund_method or (deduction and deduction >= dep.amount)):
+        returned = refund_deposit(db, resort, booking, deduction, deduction_reason, refund_method or "",
+                                  refund_reference, actor, at_check_out=True)
     transition(db, booking, "CHECKED_OUT", actor, "Checked out at the front desk")
     booking.checked_out_at = now()
     # Item 3: whatever is still unpaid at check-out is a pending bill.
@@ -336,6 +408,7 @@ def check_out(db: Session, resort: Resort, booking: Booking, deduction: Decimal,
                        "invoice": inv.document_number if inv else None})
     return {"status": booking.status, "payment_state": state, "amount_due": booking.amount_due,
             "deposit_returned": returned, "deduction": deduction if dep else None,
+            "deposit_held": bool(dep and returned is None and dep.status == "HELD"),
             "invoice": inv.document_number if inv else None, "invoice_id": inv.id if inv else None,
             "invoice_note": inv_note, "bill_queued": bool(bill)}
 

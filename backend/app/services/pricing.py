@@ -162,6 +162,7 @@ class StayRequest:
     discount_rule_id: int | None = None             # re-pricing a booking: keep its discount rule
     manual_discount_percent: Decimal | None = None  # D-34: staff manual discount (capped by configuration)
     manual_discount_reason: str | None = None
+    manual_discount_flat: Decimal | None = None     # 18 Dec 2026: staff manual discount as a flat amount (₹)
     customer_mobile: str | None = None              # CR-4: a promo code for one number is checked against it
     existing_rooms: bool = False                    # re-pricing a booking: keep its rooms even in whole-property mode
     package: str | None = None                      # CR-8: "CORPORATE" = corporate day outing (whole villa, per person)
@@ -430,7 +431,7 @@ def build_quote(db: Session, resort: Resort, req: StayRequest, as_of: datetime |
     from app.services.discounts import choose as choose_discount
     discount = choose_discount(db, resort.id, cfg, check_in=req.check_in, nights=len(nights), stay_value=stay_value,
                                promo_code=req.promo_code, rule_id=req.discount_rule_id,
-                               manual_percent=req.manual_discount_percent, errors=errors,
+                               manual_percent=req.manual_discount_percent, manual_flat=req.manual_discount_flat, errors=errors,
                                mobile=req.customer_mobile, today=_local_now(resort).date())
     all_stay_lines = [ln for _, nl, _ in per_night for ln in nl]
     for ln in all_stay_lines:
@@ -562,7 +563,7 @@ def corporate_quote(db: Session, resort: Resort, req: StayRequest, as_of: dateti
     from app.services.discounts import choose as choose_discount
     discount = choose_discount(db, resort.id, cfg, check_in=req.check_in, nights=1, stay_value=stay_value,
                                promo_code=req.promo_code, rule_id=req.discount_rule_id,
-                               manual_percent=req.manual_discount_percent, errors=errors,
+                               manual_percent=req.manual_discount_percent, manual_flat=req.manual_discount_flat, errors=errors,
                                mobile=req.customer_mobile, today=today)
     line["discount_amount"] = Decimal(0)
     if discount:

@@ -60,7 +60,8 @@ export function FrontDesk() {
 
 type GuestRow = { id: number; type: string; age: number | null; name: string | null; id_type: string | null; id_number: string | null; id_verified_at: string | null }
 type Detail = { reference: string; status: string; check_in: string; check_out: string; guest_rows: GuestRow[]; customer: { name: string }; payment_detail: { amount_due: number; state: string }
-  deposit: { status: string } | null }
+  deposit: { status: string; amount: number; method: string } | null; deposit_default: number | null; id_copies_enabled: boolean
+  id_copies: { id: number; booking_guest_id: number; purged_at: string | null }[] }
 const ID_TYPES = ['AADHAAR', 'PASSPORT', 'DRIVING_LICENCE', 'VOTER_ID', 'PAN', 'OTHER']
 
 export function CheckIn() {
@@ -68,11 +69,12 @@ export function CheckIn() {
   const nav = useNavigate()
   const { data, error } = useApi<Detail>(`/api/staff/bookings/${reference}`, [reference])
   const [rows, setRows] = useState<Record<number, { name: string; id_type: string; id_number: string; file?: File }>>({})
-  const [dep, setDep] = useState({ method: '', reference: '' })
+  const [dep, setDep] = useState({ method: '', reference: '', amount: '' })
   const [exception, setException] = useState('')
   const [needsException, setNeedsException] = useState(false)
   const { show, setMsg } = useMsg()
   useEffect(() => {
+    if (data) setDep((d) => ({ ...d, amount: d.amount || (data.deposit_default ? String(Number(data.deposit_default)) : '') }))
     if (data) setRows(Object.fromEntries(data.guest_rows.map((g, i) => [g.id, { name: g.name ?? (i === 0 ? data.customer.name : ''), id_type: g.id_type ?? (g.type === 'ADULT' ? 'AADHAAR' : ''), id_number: g.id_number ?? '' }])))
   }, [data])
   if (error) return <ErrorPanel error={error} />
@@ -91,7 +93,7 @@ export function CheckIn() {
       }
       await send('POST', `/api/staff/bookings/${reference}/check-in`, {
         guests: data.guest_rows.map((g) => ({ guest_id: g.id, name: rows[g.id]?.name || null, id_type: rows[g.id]?.id_type || null, id_number: rows[g.id]?.id_number || null })),
-        deposit: dep.method ? { method: dep.method, reference: dep.reference || null } : null, balance_exception_reason: exception || null })
+        deposit: dep.method && !data.deposit ? { method: dep.method, reference: dep.reference || null, amount: dep.amount || null } : null, balance_exception_reason: exception || null })
       nav(`/bookings/${reference}?checkedin=1`)
     } catch (e) {
       const ae = e as ApiError
@@ -100,20 +102,33 @@ export function CheckIn() {
     }
   }
   return (
-    <Page title={`Check in ${data.reference}`} subtitle={`${data.customer.name} · ${fmtDate(data.check_in)} → ${fmtDate(data.check_out)}. A valid government photo ID is required for every adult (A5.9).`}>
+    <Page title={`Check in ${data.reference}`} subtitle={`${data.customer.name} · ${fmtDate(data.check_in)} → ${fmtDate(data.check_out)}. Enter the name of every guest; a valid government photo ID is required for every adult (A5.9).`}>
       {show}
       <div className="panel">
-        <table data-testid="checkin-guests"><thead><tr><th>#</th><th>Guest</th><th>Name</th><th>Photo ID type</th><th>ID number</th><th>Copy of ID (stored encrypted, deleted automatically)</th></tr></thead>
+        <table data-testid="checkin-guests"><thead><tr><th>#</th><th>Guest</th><th>Name</th><th>Photo ID type</th><th>ID number</th><th>Photo of the ID (stored encrypted, deleted automatically)</th></tr></thead>
           <tbody>{data.guest_rows.map((g, i) => <tr key={g.id}><td>{i + 1}</td><td>{g.type}{g.age !== null ? ` (${g.age})` : ''}</td>
             <td><input data-testid={`ci-name-${i}`} value={rows[g.id]?.name ?? ''} onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], name: e.target.value } })} /></td>
             <td><select data-testid={`ci-idtype-${i}`} value={rows[g.id]?.id_type ?? ''} onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], id_type: e.target.value } })}><option value="">—</option>{ID_TYPES.map((t) => <option key={t}>{t}</option>)}</select></td>
             <td><input data-testid={`ci-idnum-${i}`} value={rows[g.id]?.id_number ?? ''} onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], id_number: e.target.value } })} /></td>
-            <td><input type="file" data-testid={`ci-file-${i}`} accept="image/png,image/jpeg,application/pdf" onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], file: e.target.files?.[0] } })} /></td></tr>)}</tbody></table>
+            <td>{!data.id_copies_enabled ? <small data-testid={`ci-copy-off-${i}`}>Off: set "keep ID copies (days)" in Resort configuration</small> : rows[g.id]?.file ? (
+              <span className="row"><small data-testid={`ci-file-name-${i}`}>{rows[g.id]?.file?.name}</small>
+                <button type="button" className="secondary" data-testid={`ci-file-remove-${i}`} onClick={() => setRows({ ...rows, [g.id]: { ...rows[g.id], file: undefined } })}>Remove</button></span>
+            ) : (
+              <span className="row">
+                {data.id_copies.some((c) => c.booking_guest_id === g.id && !c.purged_at) && <small>stored ✓</small>}
+                <label className="btn-link secondary" style={{ cursor: 'pointer' }}>Take photo
+                  <input type="file" hidden data-testid={`ci-camera-${i}`} accept="image/*" capture="environment" onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], file: e.target.files?.[0] } })} /></label>
+                <label className="btn-link secondary" style={{ cursor: 'pointer' }}>Choose file
+                  <input type="file" hidden data-testid={`ci-file-${i}`} accept="image/png,image/jpeg,application/pdf" onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], file: e.target.files?.[0] } })} /></label>
+              </span>
+            )}</td></tr>)}</tbody></table>
         <h3>Security deposit</h3>
+        {data.deposit ? <p data-testid="ci-dep-taken">Already taken: {inr(data.deposit.amount)} ({data.deposit.method}).</p> : (
         <div className="row"><select data-testid="ci-dep-method" value={dep.method} onChange={(e) => setDep({ ...dep, method: e.target.value })}>
             <option value="">No deposit</option><option value="CASH">Cash</option><option value="UPI">UPI</option></select>
+          {dep.method && <input data-testid="ci-dep-amount" style={{ width: 110 }} inputMode="decimal" placeholder="Deposit ₹" value={dep.amount} onChange={(e) => setDep({ ...dep, amount: e.target.value.replace(/[^0-9.]/g, '') })} />}
           {dep.method === 'UPI' && <input placeholder="UPI reference" data-testid="ci-dep-ref" value={dep.reference} onChange={(e) => setDep({ ...dep, reference: e.target.value })} />}
-          <small>Optional. Taken only if the resort has set a deposit amount (D-23); returned at check-out.</small></div>
+          <small>Optional (D-23). Refunded after check-out in cash or by UPI.</small></div>)}
         {needsException && <div className="row" style={{ marginTop: 10 }}><strong>Manager exception:</strong>
           <input style={{ flex: 1 }} data-testid="ci-exception" placeholder="Reason to allow check-in with the balance unpaid (Administrator only)" value={exception} onChange={(e) => setException(e.target.value)} /></div>}
         <button style={{ marginTop: 14 }} data-testid="ci-submit" onClick={submit}>Check in</button>
@@ -123,14 +138,16 @@ export function CheckIn() {
 }
 
 type OpsDetail = { reference: string; status: string; guests: { adults: number; children: number }; customer: { name: string }
-  deposit: { amount: number; method: string; status: string; deduction: number; deduction_reason: string | null } | null
+  deposit: { amount: number; method: string; status: string; deduction: number; deduction_reason: string | null; collected_stage: string; refund_method: string | null; refund_reference: string | null } | null
+  deposit_default: number | null; booking_source: string | null
   guest_rows: GuestRow[]; id_copies: { id: number; booking_guest_id: number; uploaded_at: string; delete_after: string; purged_at: string | null }[]
   checked_in_at: string | null; checked_out_at: string | null }
 
 export function OperationsPanel({ d, reload }: { d: OpsDetail; reload: () => void }) {
   const me = useMe()
   const { show, run } = useMsg()
-  const [ded, setDed] = useState({ amount: '', reason: '' })
+  const [ded, setDed] = useState({ amount: '', reason: '', method: '', reference: '' })
+  const [newDep, setNewDep] = useState({ amount: d.deposit_default ? String(Number(d.deposit_default)) : '', method: 'CASH', reference: '' })
   const [g, setG] = useState<{ adults: string; ages: number[] }>({ adults: String(d.guests.adults), ages: [] })
   const [contact, setContact] = useState({ name: d.customer.name, email: '' })
   const [copyUrl, setCopyUrl] = useState('')
@@ -152,10 +169,30 @@ export function OperationsPanel({ d, reload }: { d: OpsDetail; reload: () => voi
         {['CONFIRMED', 'CHECKED_IN'].includes(d.status) && <button className="secondary" data-testid="late-checkout" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/late-check-out`, {}), (r) => `Late check-out granted; charge ${inr((r as { charge: number }).charge)} added.`).then(reload)}>Grant late check-out</button>}
       </div>
       {d.checked_in_at && <p className="subtitle">Checked in {fmtDateTime(d.checked_in_at)}{d.checked_out_at ? ` · checked out ${fmtDateTime(d.checked_out_at)}` : ''}</p>}
-      {d.deposit && <p data-testid="ops-deposit">Security deposit {inr(d.deposit.amount)} ({d.deposit.method}): {d.deposit.status}{Number(d.deposit.deduction) > 0 ? `, ${inr(d.deposit.deduction)} kept: ${d.deposit.deduction_reason}` : ''}</p>}
+      {d.deposit && <p data-testid="ops-deposit">Security deposit {inr(d.deposit.amount)} ({d.deposit.method}, taken at {d.deposit.collected_stage === 'BOOKING' ? 'booking' : 'check-in'}): {d.deposit.status === 'RETURNED' ? 'REFUNDED' : d.deposit.status}{Number(d.deposit.deduction) > 0 ? `, ${inr(d.deposit.deduction)} kept: ${d.deposit.deduction_reason}` : ''}{d.deposit.refund_method ? ` · refunded by ${d.deposit.refund_method}${d.deposit.refund_reference ? ` (${d.deposit.refund_reference})` : ''}` : ''}</p>}
+      {!d.deposit && ['PENDING_PAYMENT', 'CONFIRMED', 'CHECKED_IN'].includes(d.status) && (
+        <div className="row" style={{ marginTop: 8 }} data-testid="dep-collect">
+          <strong>Security deposit:</strong>
+          <input style={{ width: 110 }} data-testid="dep-collect-amount" inputMode="decimal" placeholder="Deposit ₹" value={newDep.amount} onChange={(e) => setNewDep({ ...newDep, amount: e.target.value.replace(/[^0-9.]/g, '') })} />
+          <select data-testid="dep-collect-method" value={newDep.method} onChange={(e) => setNewDep({ ...newDep, method: e.target.value })}><option value="CASH">Cash</option><option value="UPI">UPI</option></select>
+          {newDep.method === 'UPI' && <input data-testid="dep-collect-ref" placeholder="UPI reference" value={newDep.reference} onChange={(e) => setNewDep({ ...newDep, reference: e.target.value })} />}
+          <button className="secondary" data-testid="dep-collect-save" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/deposit`, { amount: newDep.amount, method: newDep.method, reference: newDep.reference || null }), 'Security deposit recorded.').then(reload)}>Take deposit</button>
+        </div>
+      )}
+      {d.deposit?.status === 'HELD' && ['CHECKED_OUT', 'CANCELLED', 'EXPIRED', 'NO_SHOW'].includes(d.status) && (
+        <div className="row" style={{ marginTop: 8 }} data-testid="dep-refund">
+          <strong>Refund deposit:</strong>
+          <input style={{ width: 110 }} data-testid="dep-refund-deduction" placeholder="Deduction ₹" value={ded.amount} onChange={(e) => setDed({ ...ded, amount: e.target.value })} />
+          <input style={{ width: 200 }} placeholder="Reason for deduction" value={ded.reason} onChange={(e) => setDed({ ...ded, reason: e.target.value })} />
+          <select data-testid="dep-refund-method" value={ded.method} onChange={(e) => setDed({ ...ded, method: e.target.value })}><option value="">Refund by…</option><option value="CASH">Cash</option><option value="UPI">UPI</option></select>
+          {ded.method === 'UPI' && <input data-testid="dep-refund-ref" placeholder="UPI reference" value={ded.reference} onChange={(e) => setDed({ ...ded, reference: e.target.value })} />}
+          <button data-testid="dep-refund-save" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/deposit/refund`, { deduction: ded.amount || '0', deduction_reason: ded.reason || null, method: ded.method, reference: ded.reference || null }),
+            (r) => `Deposit refunded: ${inr((r as { refunded: number }).refunded)}.`).then(reload)}>Refund deposit</button>
+        </div>
+      )}
       {d.guest_rows.some((x) => x.id_number) && (
         <table data-testid="ops-ids"><thead><tr><th>Guest</th><th>Photo ID</th><th>Copy</th></tr></thead>
-          <tbody>{d.guest_rows.filter((x) => x.type === 'ADULT').map((x) => { const c = d.id_copies.find((k) => k.booking_guest_id === x.id)
+          <tbody>{d.guest_rows.map((x) => { const c = d.id_copies.find((k) => k.booking_guest_id === x.id)
             return <tr key={x.id}><td>{x.name}</td><td>{x.id_type} {x.id_number}</td><td>{c ? (c.purged_at ? 'deleted (retention ended)' : <><button className="secondary" onClick={() => openCopy(c.id)}>View</button> <small>deleted after {fmtDate(c.delete_after.slice(0, 10))}</small></>) : '—'}</td></tr> })}</tbody></table>
       )}
       {copyUrl && <div data-testid="id-copy-view" style={{ marginTop: 8 }}><button className="secondary" onClick={() => setCopyUrl('')}>Close photo ID</button><br /><img src={copyUrl} alt="Photo ID copy" style={{ maxWidth: '100%' }} /></div>}
@@ -163,10 +200,12 @@ export function OperationsPanel({ d, reload }: { d: OpsDetail; reload: () => voi
         <div className="row" style={{ marginTop: 12 }}>
           <strong>Check out:</strong>
           {d.deposit?.status === 'HELD' && <><input style={{ width: 110 }} data-testid="co-deduction" placeholder="Deduction ₹" value={ded.amount} onChange={(e) => setDed({ ...ded, amount: e.target.value })} />
-            <input style={{ width: 220 }} data-testid="co-reason" placeholder="Reason for deduction" value={ded.reason} onChange={(e) => setDed({ ...ded, reason: e.target.value })} /></>}
-          <button data-testid="check-out" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/check-out`, { deposit_deduction: ded.amount || '0', deduction_reason: ded.reason || null }),
-            (r) => { const o = r as { payment_state: string; deposit_returned: number | null; invoice: string | null; invoice_note: string | null }
-              return `Checked out. ${o.deposit_returned !== null ? `Deposit returned ${inr(o.deposit_returned)}. ` : ''}${o.invoice ? `Tax invoice ${o.invoice} issued. ` : `Invoice not issued: ${o.invoice_note}. `}Payment: ${o.payment_state.replace(/_/g, ' ')}.` }).then(reload)}>Check out</button>
+            <input style={{ width: 220 }} data-testid="co-reason" placeholder="Reason for deduction" value={ded.reason} onChange={(e) => setDed({ ...ded, reason: e.target.value })} />
+            <select data-testid="co-refund-method" value={ded.method} onChange={(e) => setDed({ ...ded, method: e.target.value })}><option value="">Refund deposit later</option><option value="CASH">Refund now in cash</option><option value="UPI">Refund now by UPI</option></select>
+            {ded.method === 'UPI' && <input data-testid="co-refund-ref" placeholder="UPI reference" value={ded.reference} onChange={(e) => setDed({ ...ded, reference: e.target.value })} />}</>}
+          <button data-testid="check-out" onClick={() => run(() => send('POST', `/api/staff/bookings/${d.reference}/check-out`, { deposit_deduction: ded.amount || '0', deduction_reason: ded.reason || null, deposit_refund_method: ded.method || null, deposit_refund_reference: ded.reference || null }),
+            (r) => { const o = r as { payment_state: string; deposit_returned: number | null; deposit_held: boolean; invoice: string | null; invoice_note: string | null }
+              return `Checked out. ${o.deposit_returned !== null ? `Deposit refunded ${inr(o.deposit_returned)}. ` : o.deposit_held ? 'Deposit still held: refund it below. ' : ''}${o.invoice ? `Tax invoice ${o.invoice} issued. ` : `Invoice not issued: ${o.invoice_note}. `}Payment: ${o.payment_state.replace(/_/g, ' ')}.` }).then(reload)}>Check out</button>
         </div>
       )}
       {d.status === 'CONFIRMED' && can(me, 'booking.amend') && (

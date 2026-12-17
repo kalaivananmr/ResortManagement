@@ -10,6 +10,7 @@ from app.auth import CurrentUser, get_resort, require_admin, require_permission
 from app.db import get_db
 from app.models_booking import Room
 from app.services import price_admin as pa
+from app.services.booking_sources import SourceIn
 
 router = APIRouter(prefix="/api/admin", tags=["admin: rooms & pricing"], dependencies=[Depends(require_admin)])
 Manage = Depends(require_permission("config.manage"))
@@ -189,3 +190,23 @@ class EndTax(BaseModel):
 @router.post("/tax-rules/{tid}/end")
 def end_tax(tid: int, body: EndTax, db: Session = Depends(get_db), user: CurrentUser = Manage):
     return pa.tax_out(pa.end_tax(db, get_resort(db), tid, body.valid_to, body.deactivate, user.user_id))
+
+
+# ---------- 18 Dec 2026: booking sources (phone call, WhatsApp, walk-in, ECR Villa, Booking.com, Airbnb, ...) ----------
+
+@router.get("/booking-sources")
+def booking_sources_list(db: Session = Depends(get_db)):
+    from app.services import booking_sources
+    return booking_sources.list_sources(db, get_resort(db))
+
+
+@router.post("/booking-sources", status_code=201)
+def add_booking_source(body: SourceIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    from app.services import booking_sources
+    return booking_sources.save_source(db, get_resort(db), body, user.user_id)
+
+
+@router.put("/booking-sources/{sid}")
+def edit_booking_source(sid: int, body: SourceIn, db: Session = Depends(get_db), user: CurrentUser = Manage):
+    from app.services import booking_sources
+    return booking_sources.save_source(db, get_resort(db), body, user.user_id, sid)

@@ -55,7 +55,8 @@ def arrive(ref: str, ci_offset: int = -1) -> None:
 def guests_payload(client, h, ref):
     rows = staff_view(client, h, ref, "frontdesk1")["guest_rows"]
     return [{"guest_id": g["id"], "name": f"Guest {i}", "id_type": "AADHAAR", "id_number": f"1234-5678-90{i:02d}"}
-            for i, g in enumerate(rows) if g["type"] == "ADULT"]
+            if g["type"] == "ADULT" else {"guest_id": g["id"], "name": f"Child {i}"}   # 18 Dec 2026: every guest named
+            for i, g in enumerate(rows)]
 
 
 def check_in(client, h, ref, who="frontdesk1", **extra):
@@ -220,10 +221,11 @@ def test_check_out_returns_deposit_issues_invoice_and_flags_pending_bill(client,
     arrive(ref)
     assert check_in(client, h, ref).status_code == 200
     no_reason = client.post(f"/api/staff/bookings/{ref}/check-out", headers=h["frontdesk1"],
-                            json={"deposit_deduction": "500"})
+                            json={"deposit_deduction": "500", "deposit_refund_method": "CASH"})
     assert no_reason.status_code == 422 and "reason" in no_reason.text
     r = client.post(f"/api/staff/bookings/{ref}/check-out", headers=h["frontdesk1"],
-                    json={"deposit_deduction": "500", "deduction_reason": "Broken glass"})
+                    json={"deposit_deduction": "500", "deduction_reason": "Broken glass",
+                          "deposit_refund_method": "CASH"})     # 18 Dec 2026: refunded now, in cash
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["status"] == "CHECKED_OUT" and amt(out["deposit_returned"]) == D("1500")
@@ -231,6 +233,7 @@ def test_check_out_returns_deposit_issues_invoice_and_flags_pending_bill(client,
     assert out["payment_state"] == "PENDING_BILL"                               # item 3: unpaid at check-out
     v = staff_view(client, h, ref, "frontdesk1")
     assert v["deposit"]["status"] == "RETURNED" and v["deposit"]["deduction_reason"] == "Broken glass"
+    assert v["deposit"]["refund_method"] == "CASH"
 
 
 # ---------------------------------------------------------------- no-show (D-21)

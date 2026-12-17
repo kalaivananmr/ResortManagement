@@ -2,6 +2,16 @@
 
 **Start with `Lakshmi_Resort_Deployment_Guide_v1.2.docx` in this folder.** It is written for the person at the resort and covers everything step by step. This page is a short summary for a technician.
 
+## Release 1.11.0 (18 December 2026)
+Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. The update adds database migration 0029 (booking sources, flat discount, deposit refund details); it runs by itself.
+
+* **Discount as a percentage or an amount.** On the staff booking page the discount box takes `10%` (a percentage of the stay charges) or `1000` (a flat ₹1,000). The administrator's maximum manual discount still applies; a flat amount is checked as a share of the stay charges.
+* **Editable advance.** The Advance choice has an amount box, filled with the resort's advance setting after **Check availability and price**. Staff may change it for the booking; the payment link, the UPI QR code and the non-refundable amount use the new advance.
+* **Check-in: name and photo ID of each guest.** Every guest, children too, must be named. Photo ID type and number stay mandatory for adults. Each guest's ID photo can be taken with the phone or tablet camera (**Take photo**) or chosen from a file, and removed before saving. ID photos need **Resort configuration > keep ID copies (days)** set; the page says so when it is not.
+* **Mode of booking.** **Resort configuration > Mode of booking** lists the booking sources: Phone call, WhatsApp, Walk-in, ECR Villa, Booking.com and Airbnb to start with. The administrator can add more, rename them, set whether a payment link is sent, and retire a source. The staff booking page lists the active sources, and the booking and the bookings list show the source. Without a payment link (walk-in, an agent or a booking site that takes the money) staff record the payment on the booking.
+* **Security deposit at booking or check-in, refunded after check-out.** The deposit can be taken on the staff booking page, from the booking page before arrival, or at check-in. The amount is editable; the default is the resort's setting. At check-out, refund it at once (cash or UPI) or leave it held. After check-out, **Refund deposit** on the booking records any deduction with its reason and the refund in cash or by UPI (UPI needs its reference).
+* WhatsApp booking form: `python -m app.whatsapp_flow check` confirms the WhatsApp Business Account ID; the form is published with Flow JSON version 7.3.
+
 ## Release 1.10.0 (15 December 2026)
 Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. No database change.
 

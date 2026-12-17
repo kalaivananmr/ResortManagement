@@ -144,6 +144,7 @@ def create_hold(db: Session, resort: Resort, req: StayRequest, customer: Custome
         booking.discount_rule_id, booking.discount_code = d.get("rule_id"), d.get("code")
         if d["source"] == "MANUAL":
             booking.manual_discount_percent, booking.manual_discount_reason = d["percent"], req.manual_discount_reason
+            booking.manual_discount_flat = d.get("flat")      # 18 Dec 2026: a flat amount is kept as entered
             booking.discount_by_user_id = ctx.actor_user_id
     for guest in quote["guest_list"]:
         db.add(BookingGuest(booking_id=booking.id, guest_type=guest["guest_type"], age_years=guest["age"]))
@@ -215,7 +216,8 @@ def booking_view(db: Session, booking: Booking, staff: bool) -> dict:
                             for ln in lines],
                   "discount": booking.discount_amount, "discount_code": booking.discount_code,
                   "manual_discount_percent": booking.manual_discount_percent,
-                  "manual_discount_reason": booking.manual_discount_reason},
+                  "manual_discount_reason": booking.manual_discount_reason,
+                  "manual_discount_flat": booking.manual_discount_flat},
         "payment": {"state": booking.payment_state, "amount_paid": booking.amount_paid,
                     "amount_due": booking.amount_due,
                     "note": "Online payment is added in Phase 3; the booking is confirmed only after a verified payment."},
@@ -255,6 +257,7 @@ def list_bookings(db: Session, resort: Resort, status: str | None, limit: int = 
                c.full_name AS customer, c.mobile_e164 AS mobile, b.customer_mobile_verified AS mobile_verified,
                a.status::text AS allocation_status, a.hold_expires_at, u.display_name AS created_by,
                b.payment_state::text AS payment_state, b.bill_sent_at,
+               (SELECT bs.source_name FROM resort_app.booking_sources bs WHERE bs.id = b.booking_source_id) AS source,
                (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)
                      ELSE (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order, r.id) FROM resort_app.allocation_rooms ar
                      JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = a.id) END) AS rooms

@@ -246,7 +246,8 @@ def reconciliation_items(db: Session, resort: Resort, code: str, p: dict) -> dic
 def discounts_given(db: Session, resort: Resort, code: str, p: dict) -> dict:
     rows = db.execute(text("""
         SELECT b.created_at::date, b.booking_reference, b.status::text,
-               CASE WHEN b.manual_discount_percent IS NOT NULL THEN 'Manual ' || b.manual_discount_percent || '%'
+               CASE WHEN b.manual_discount_flat IS NOT NULL THEN 'Manual Rs ' || b.manual_discount_flat
+                    WHEN b.manual_discount_percent IS NOT NULL THEN 'Manual ' || b.manual_discount_percent || '%'
                     ELSE d.rule_name END, COALESCE(b.discount_code, '-'), COALESCE(u.display_name, '-'),
                COALESCE(b.manual_discount_reason, '-'), b.discount_amount, b.total_amount
           FROM resort_app.bookings b LEFT JOIN resort_app.discount_rules d ON d.id = b.discount_rule_id
