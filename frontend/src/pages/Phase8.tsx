@@ -2,6 +2,7 @@
 // retention (A20, D-38), system health (A19, B11.1), and the walk-in desk payment (D-39).
 import { useEffect, useState } from 'react'
 import { ApiError, api, send } from '../api'
+import { useBranding } from '../ui'
 import { fmtDate } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 import { GuestRequestForm } from './Changes'
@@ -21,6 +22,7 @@ type Profile = { full_name: string; mobile: string; email: string | null; consen
 const LABEL: Record<string, string> = { ACCESS: 'See my data', CORRECTION: 'Correct my data', DELETION: 'Delete my data', WITHDRAW_CONSENT: 'Withdraw consent' }
 
 export function MyBookings() {
+  const brand = useBranding()
   const [token, setToken] = useState<string | null>(sessionStorage.getItem('guest_token'))
   const [mobile, setMobile] = useState('')
   const [otp, setOtp] = useState<{ dev_code?: string } | null>(null)
@@ -60,7 +62,7 @@ export function MyBookings() {
   return (
     <div className="public">
       <header className="public-head">
-        <div className="brand-lg">Lakshmi Resort</div>
+        <div className="brand-lg">{brand?.property_name ?? ''}</div>
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <span className="subtitle" style={{ margin: 0, color: 'var(--brand-ink-soft)' }}>My bookings</span>
           <a href="/book" className="head-link">Book a stay</a>
@@ -103,7 +105,7 @@ export function MyBookings() {
                     <div className="row" style={{ justifyContent: 'space-between' }}>
                       <strong>{b.reference}</strong><span className={`badge st-${b.status}`}>{b.status.replace(/_/g, ' ')}</span>
                     </div>
-                    <div>{b.whole_resort ? 'Whole resort' : b.rooms} · {fmtDate(b.check_in)} → {fmtDate(b.check_out)} · {b.guest_count} guests</div>
+                    <div>{b.whole_resort ? 'Whole villa' : b.rooms} · {fmtDate(b.check_in)} → {fmtDate(b.check_out)} · {b.guest_count} guests</div>
                     <div>Total {inr(b.total_amount)}{Number(b.discount_amount) > 0 ? ` (discount ${inr(b.discount_amount)})` : ''}{Number(b.amount_due) > 0 ? ` · due ${inr(b.amount_due)}` : ''}</div>
                     <button className="secondary" data-testid={`my-open-${b.reference}`} aria-expanded={open === b.reference}
                       onClick={() => setOpen(open === b.reference ? null : b.reference)}>{open === b.reference ? 'Hide details' : 'Details, payment and requests'}</button>
@@ -384,9 +386,9 @@ export function SystemHealth() {
 
 // ---------------------------------------------------------------- staff: walk-in paid at the desk (D-39)
 
-export function WalkInPayment({ reference, advance, total, reload }: { reference: string; advance: number; total: number; reload: () => void }) {
+export function WalkInPayment({ reference, advance, total, reload, walkIn = true }: { reference: string; advance: number; total: number; reload: () => void; walkIn?: boolean }) {
   const me = useMe()
-  const [method, setMethod] = useState('CASH')
+  const [method, setMethod] = useState(walkIn ? 'CASH' : 'UPI')
   const [ref, setRef] = useState('')
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   if (!can(me, 'payment.record_offline')) return null
@@ -399,7 +401,8 @@ export function WalkInPayment({ reference, advance, total, reload }: { reference
   }
   return (
     <div className="panel" data-testid="walkin-pay">
-      <h2>Walk-in: payment at the desk (D-39)</h2>
+      <h2>{walkIn ? 'Walk-in: payment at the desk (D-39)' : 'Paid directly to the resort (UPI QR or cash)'}</h2>
+      {!walkIn && <p className="muted">The guest paid straight to the resort's UPI ID, so the app cannot see it. Enter the UPI reference the guest sent; a second person checks it in the bank or UPI app and verifies it on the Offline payments page, which confirms the booking.</p>}
       {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="walkin-message">{msg.text}</div>}
       <div className="row">
         <select data-testid="walkin-method" value={method} onChange={(e) => setMethod(e.target.value)}><option>CASH</option><option>UPI</option></select>

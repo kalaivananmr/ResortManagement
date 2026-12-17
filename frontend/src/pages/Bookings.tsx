@@ -2,17 +2,22 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { fmtDate } from '../booking'
-import { ErrorPanel, Page, fmtDateTime, inr, useApi } from '../ui'
+import { ErrorPanel, Page, fmtDateTime, inr, useApi, useBranding } from '../ui'
+import { ApiError, send } from '../api'
+import { billText, openWhatsApp, type BillLine } from '../share'
 import { PaymentPanel, stateBadge, type Doc, type PaymentDetail } from './StaffPayments'
 import { AmendmentList, CancelPanel, DateChangePanel } from './Changes'
 import { OperationsPanel } from './Operations'
 import { MealsPanel } from './Food'
 import { WalkInPayment } from './Phase8'
+import { UpiQrPanel } from './UpiQr'
 
 type Row = {
   reference: string; status: string; channel: string; check_in: string; check_out: string; guest_count: number
   total_amount: number; customer: string; mobile: string; mobile_verified: boolean; rooms: string
   hold_expires_at: string | null; allocation_status: string; created_by: string | null; created_at: string; payment_state: string
+  package_code: string | null
+  bill_sent_at?: string | null
 }
 type Activity = { customer: string; mobile: string; expired_holds: number; active_holds: number; holds_total: number; last_hold_at: string }
 
@@ -23,7 +28,7 @@ export function BookingList() {
   const { data, error } = useApi<Row[]>(`/api/staff/bookings${status ? `?status=${status}` : ''}`, [status])
   const act = useApi<Activity[]>('/api/staff/hold-activity')
   return (
-    <Page title="Bookings & holds" subtitle="Holds become bookings only after a verified payment (Phase 3). Expired holds release their rooms automatically.">
+    <Page title="Bookings & holds" subtitle="Holds become bookings only after a verified payment (Phase 3). Expired holds release their dates automatically.">
       <div className="row" style={{ marginBottom: 12 }}>
         <label className="field"><span className="lbl">Status</span>
           <select data-testid="status-filter" value={status} onChange={(e) => setStatus(e.target.value)}>
@@ -34,13 +39,13 @@ export function BookingList() {
       {error && <ErrorPanel error={error} />}
       <div className="panel">
         <table data-testid="booking-table">
-          <thead><tr><th>Reference</th><th>Status</th><th>Payment</th><th>Rooms</th><th>Stay</th><th>Guests</th><th>Total</th><th>Guest</th><th>Channel</th><th>Created by</th></tr></thead>
+          <thead><tr><th>Reference</th><th>Status</th><th>Payment</th><th>Booked for</th><th>Stay</th><th>Guests</th><th>Total</th><th>Guest</th><th>Channel</th><th>Created by</th></tr></thead>
           <tbody>
             {data?.map((b) => (
               <tr key={b.reference}>
                 <td><Link to={`/bookings/${b.reference}`}>{b.reference}</Link></td>
-                <td>{statusBadge(b.status)}</td><td>{stateBadge(b.payment_state)}</td><td>{b.rooms}</td>
-                <td>{fmtDate(b.check_in)} → {fmtDate(b.check_out)}</td><td>{b.guest_count}</td><td>{inr(b.total_amount)}</td>
+                <td>{statusBadge(b.status)}{b.bill_sent_at && <><br /><span className="badge ok" data-testid={`bill-sent-${b.reference}`}>Bill sent</span></>}</td><td>{stateBadge(b.payment_state)}</td><td>{b.rooms}</td>
+                <td>{b.package_code === 'CORPORATE' ? <>{fmtDate(b.check_in)}<br /><small>Corporate day outing</small></> : <>{fmtDate(b.check_in)} → {fmtDate(b.check_out)}</>}</td><td>{b.guest_count}</td><td>{inr(b.total_amount)}</td>
                 <td>{b.customer}<br /><small>{b.mobile} {b.mobile_verified ? '✓ verified' : 'not verified'}</small></td>
                 <td>{b.channel}</td><td>{b.created_by ?? 'guest (web)'}</td>
               </tr>
@@ -50,7 +55,7 @@ export function BookingList() {
       </div>
       <div className="panel">
         <h2>Hold activity (last 30 days)</h2>
-        <p className="subtitle">Customers who repeatedly let holds expire can keep rooms unavailable to others (A5.10).</p>
+        <p className="subtitle">Customers who repeatedly let holds expire can keep the villa unavailable to others (A5.10).</p>
         <table data-testid="hold-activity">
           <thead><tr><th>Customer</th><th>Mobile</th><th>Expired holds</th><th>Active holds</th><th>All holds</th><th>Last hold</th></tr></thead>
           <tbody>
@@ -82,6 +87,42 @@ type Detail = {
   cancelled_by: string | null
   cancellation_reason: string | null
   policy: { policy_name?: string }
+  package: string | null
+  outing: { date: string; start: string; end: string; persons: number } | null
+  bill_sent_at: string | null
+}
+
+/** 10 Dec 2026: send the guest the bill (or only the food bill) on WhatsApp, ready to send from the desk's phone. */
+function ShareBill({ data, reload }: { data: Detail; reload: () => void }) {
+  const brand = useBranding()
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const invoice = data.documents.find((d) => d.type === 'INVOICE')
+  // 12 Dec 2026: the bill (invoice PDF) goes to the guest's WhatsApp at check-out; it can be sent again from here
+  const sendPdf = async () => {
+    setMsg(null)
+    try {
+      const r = await send<{ queued: boolean; message: string }>('POST', `/api/staff/bookings/${data.reference}/send-bill`, {})
+      setMsg({ ok: r.queued, text: r.message }); reload()
+    } catch (e) { setMsg({ ok: false, text: (e as ApiError).message }) }
+  }
+  const lines = data.price.lines as unknown as BillLine[]
+  const hasFood = lines.some((l) => l.line_type === 'FOOD')
+  if (!['CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT'].includes(data.status)) return null
+  const share = (foodOnly: boolean) => openWhatsApp(data.customer.mobile, billText({
+    property: brand?.property_name ?? 'Lakshmi Resort', reference: data.reference, guest: data.customer.name,
+    checkIn: data.check_in, checkOut: data.check_out, lines, total: data.price.total,
+    paid: data.payment_detail.amount_paid, due: data.payment_detail.amount_due, foodOnly }))
+  return (
+    <>
+      <div className="action-row" data-testid="share-bill">
+        {data.bill_sent_at && <span className="badge ok" data-testid="bill-sent" title="The bill (invoice PDF) went to the guest's WhatsApp">Bill sent {fmtDateTime(data.bill_sent_at)}</span>}
+        {data.status === 'CHECKED_OUT' && invoice && <button className="secondary" data-testid="send-bill-pdf" onClick={sendPdf}>{data.bill_sent_at ? 'Send bill PDF again' : 'Send bill PDF on WhatsApp'}</button>}
+        <button className="secondary" data-testid="share-bill-wa" onClick={() => share(false)}>Share bill on WhatsApp</button>
+        {hasFood && <button className="secondary" data-testid="share-food-wa" onClick={() => share(true)}>Share food bill on WhatsApp</button>}
+      </div>
+      {msg && <div className={`banner ${msg.ok ? 'ok' : 'warn'}`} data-testid="send-bill-message">{msg.text}</div>}
+    </>
+  )
 }
 
 export function BookingDetail() {
@@ -91,10 +132,12 @@ export function BookingDetail() {
   if (!data) return null
   const p = data.price
   return (
-    <Page title={`Booking ${data.reference}`} subtitle={`${data.whole_resort ? 'Whole resort' : data.rooms.map((r) => r.name).join(' + ')} · ${fmtDate(data.check_in)} → ${fmtDate(data.check_out)} · ${data.nights} night(s)`}>
+    <Page title={`Booking ${data.reference}`} subtitle={data.outing
+      ? `Corporate day outing · whole villa · ${fmtDate(data.outing.date)} · ${data.outing.start.slice(0, 5)} to ${data.outing.end.slice(0, 5)} · ${data.outing.persons} persons`
+      : `${data.whole_resort ? 'Whole villa' : data.rooms.map((r) => r.name).join(' + ')} · ${fmtDate(data.check_in)} → ${fmtDate(data.check_out)} · ${data.nights} night(s)`}>
       <div className="cards" data-testid="booking-detail">
         <div className="card"><div className="k">Status</div><div className="v" data-testid="detail-status">{statusBadge(data.status)}</div></div>
-        <div className="card"><div className="k">Rooms</div><div className="v">{data.allocation.status}</div></div>
+        <div className="card"><div className="k">Villa</div><div className="v">{data.allocation.status}</div></div>
         <div className="card"><div className="k">Total</div><div className="v" data-testid="detail-total">{inr(p.total)}</div></div>
         <div className="card"><div className="k">Payment</div><div className="v">{stateBadge(data.payment_detail.state)}</div></div>
         <div className="card"><div className="k">Guest</div><div className="v" style={{ fontSize: '1rem' }}>{data.customer.name}<br /><small>{data.customer.mobile} · {data.customer.mobile_verified ? 'verified' : 'not verified'}</small></div></div>
@@ -109,22 +152,24 @@ export function BookingDetail() {
               <td className="num">{inr(l.unit_amount)}</td><td className="num">{inr(l.line_total)}</td><td className="num">{inr(l.tax_amount)}</td></tr>
           ))}</tbody>
           <tfoot>
-            {Number((p as unknown as { discount?: number }).discount) > 0 && <tr data-testid="detail-discount"><td colSpan={4}>Discount {(p as unknown as { discount_code?: string }).discount_code ?? ''}{(p as unknown as { manual_discount_percent?: number }).manual_discount_percent ? ` (manual ${Number((p as unknown as { manual_discount_percent?: number }).manual_discount_percent)}%: ${(p as unknown as { manual_discount_reason?: string }).manual_discount_reason})` : ''}, taken off the room amounts</td><td className="num">−{inr((p as unknown as { discount: number }).discount)}</td><td /></tr>}
+            {Number((p as unknown as { discount?: number }).discount) > 0 && <tr data-testid="detail-discount"><td colSpan={4}>Discount {(p as unknown as { discount_code?: string }).discount_code ?? ''}{(p as unknown as { manual_discount_percent?: number }).manual_discount_percent ? ` (manual ${Number((p as unknown as { manual_discount_percent?: number }).manual_discount_percent)}%: ${(p as unknown as { manual_discount_reason?: string }).manual_discount_reason})` : ''}, taken off the rent</td><td className="num">−{inr((p as unknown as { discount: number }).discount)}</td><td /></tr>}
             <tr><td colSpan={4}>Subtotal</td><td className="num">{inr(p.subtotal)}</td><td /></tr>
             <tr><td colSpan={4}>Tax</td><td className="num">{inr(p.tax)}</td><td /></tr>
             <tr><td colSpan={4}>Rounding</td><td className="num">{inr(p.rounding_adjustment)}</td><td /></tr>
             <tr className="total"><td colSpan={4}>Total</td><td className="num">{inr(p.total)}</td><td /></tr>
           </tfoot>
         </table>
+        <ShareBill data={data} reload={reload} />
       </div>
       {data.status === 'CANCELLED' && <div className="banner warn" data-testid="cancelled-banner">Cancelled {data.cancelled_by === 'RESORT' ? 'by the resort' : 'at the guest\'s request'}: {data.cancellation_reason}</div>}
       <PaymentPanel reference={data.reference} status={data.status} pd={data.payment_detail} docs={data.documents} checkOut={data.check_out} reload={reload} />
-      {data.status === 'PENDING_PAYMENT' && (data as unknown as { channel: string }).channel === 'WALK_IN' && (
-        <WalkInPayment reference={data.reference} advance={Number(p.non_refundable ?? 0)} total={Number(p.total)} reload={reload} />
+      <UpiQrPanel reference={data.reference} status={data.status} />
+      {data.status === 'PENDING_PAYMENT' && (
+        <WalkInPayment walkIn={(data as unknown as { channel: string }).channel === 'WALK_IN'} reference={data.reference} advance={Number(p.non_refundable ?? 0)} total={Number(p.total)} reload={reload} />
       )}
       <OperationsPanel d={data as never} reload={reload} />
       <MealsPanel reference={data.reference} status={data.status} guests={(data as unknown as { guests: { total: number } }).guests.total} reload={reload} />
-      <DateChangePanel reference={data.reference} status={data.status} reload={reload} />
+      <DateChangePanel reference={data.reference} status={data.status} reload={reload} corporate={data.package === 'CORPORATE'} />
       <CancelPanel reference={data.reference} status={data.status} reload={reload} />
       <AmendmentList items={data.amendments} />
       <div className="panel">

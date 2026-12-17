@@ -3,7 +3,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_resort, require_employee, require_permission
@@ -15,6 +15,7 @@ from app.models_booking import Booking, InventoryAllocation
 from app.models_payments import Invoice, Payment, PaymentLink
 from app.routers.booking import StayIn
 from app.services import config_service, holds, inventory, invoices, operations, payments, terms_service
+from app.services.audit import write_audit
 from app.services.otp import normalise_mobile
 from app.services.pricing import active_rooms, build_quote
 
@@ -50,7 +51,8 @@ def overview(db: Session = Depends(get_db), user: CurrentUser = Depends(require_
         "configuration": {"id": cfg.id, "effective_from": cfg.effective_from, "effective_to": cfg.effective_to,
                           "max_total_guests": cfg.max_total_guests, "child_max_age": cfg.child_max_age,
                           "check_in_time": cfg.check_in_time, "check_out_time": cfg.check_out_time,
-                          "advance_amount": cfg.advance_amount, "hold_duration_minutes": cfg.hold_duration_minutes,
+                          "advance_amount": cfg.advance_amount, "advance_type": cfg.advance_type,
+                          "rooms_bookable_separately": cfg.rooms_bookable_separately, "hold_duration_minutes": cfg.hold_duration_minutes,
                           "rounding_rule": cfg.rounding_rule},
         "rooms": [{"id": r.id, "name": r.room_name, "max_guests": r.max_guests,
                    "standard_guest_count": r.standard_guest_count,
@@ -71,19 +73,48 @@ def availability(start: date, days: int = Query(14, ge=1, le=62), db: Session = 
     return inventory.calendar(db, get_resort(db), start, days, detail=True)
 
 
+def parse_discount(raw: str | None) -> tuple[Decimal | None, Decimal | None]:
+    """18 Dec 2026: the staff discount box takes "10%" (a percentage) or "1000" (a flat amount in rupees).
+    Returns (percent, flat)."""
+    from decimal import InvalidOperation
+    s = (raw or "").strip().replace(",", "").replace("₹", "").replace("Rs.", "").replace("Rs", "").strip()
+    if not s:
+        return None, None
+    is_pct = s.endswith("%")
+    try:
+        v = Decimal(s.rstrip("%").strip())
+    except InvalidOperation:
+        raise HTTPException(422, "Enter the discount as a percentage (for example 10%) or an amount (for example 1000)")
+    if not v.is_finite() or v <= 0:
+        raise HTTPException(422, "The discount must be more than 0")
+    if is_pct:
+        if v > 100:
+            raise HTTPException(422, "A percentage discount can be at most 100%")
+        return v.quantize(Decimal("0.01")), None
+    return None, v.quantize(Decimal("0.01"))
+
+
 class StaffStayIn(StayIn):
-    """A staff quote may include a manual discount (D-34), up to the administrator's maximum."""
+    """A staff quote may include a manual discount (D-34), up to the administrator's maximum.
+    18 Dec 2026: `manual_discount` is the text staff type: "10%" = a percentage, "1000" = a flat amount."""
+    manual_discount: str | None = Field(default=None, max_length=20)
     manual_discount_percent: Decimal | None = Field(default=None, gt=0, le=100)
     manual_discount_reason: str | None = Field(default=None, max_length=300)
 
+    def discount_values(self) -> tuple[Decimal | None, Decimal | None]:
+        if self.manual_discount and self.manual_discount.strip():
+            return parse_discount(self.manual_discount)
+        return self.manual_discount_percent, None
+
     def to_request(self):
         req = super().to_request()
-        req.manual_discount_percent, req.manual_discount_reason = self.manual_discount_percent, self.manual_discount_reason
+        req.manual_discount_percent, req.manual_discount_flat = self.discount_values()
+        req.manual_discount_reason = self.manual_discount_reason
         return req
 
 
 def _manual_allowed(body: "StaffStayIn", user: CurrentUser) -> None:
-    if body.manual_discount_percent:
+    if any(body.discount_values()):
         if "discount.manual" not in user.permissions:
             raise HTTPException(403, "Permission 'discount.manual' required for a manual discount")
         if not (body.manual_discount_reason or "").strip():
@@ -96,17 +127,30 @@ def staff_quote(body: StaffStayIn, db: Session = Depends(get_db), user: CurrentU
     _manual_allowed(body, user)
     resort = get_resort(db)
     q = build_quote(db, resort, body.to_request())
-    taken = inventory.conflicts(db, resort.id, [r["id"] for r in q["rooms"]], body.check_in, body.check_out)
+    taken = inventory.conflicts(db, resort.id, [r["id"] for r in q["rooms"]], q["check_in"], q["check_out"])
     q["available"], q["unavailable_room_ids"] = not taken, sorted({t["room_id"] for t in taken})
     q.pop("guest_list", None)
+    q["deposit_default"] = config_service.effective_config(db, resort.id).security_deposit_amount   # 18 Dec 2026
     return q
+
+
+class DepositAtBookingIn(BaseModel):
+    """18 Dec 2026: a security deposit taken when the booking is made (cash or UPI)."""
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    method: str = Field(pattern="^(CASH|UPI)$")
+    reference: str | None = Field(default=None, max_length=120)
 
 
 class StaffHoldIn(StaffStayIn):
     full_name: str = Field(min_length=2, max_length=160)
     mobile: str = Field(min_length=8, max_length=20)
     email: str | None = Field(default=None, max_length=254)
-    channel: str = Field(pattern="^(VOICE|WHATSAPP|WALK_IN)$")   # D-39: walk-in is a separate channel
+    channel: str = Field(default="VOICE", pattern="^(VOICE|WHATSAPP|WALK_IN)$")   # D-39: walk-in is a separate channel
+    # 18 Dec 2026: the booking source (administrator's list); it sets the channel and whether a payment link is sent.
+    booking_source_id: int | None = None
+    # 18 Dec 2026: the advance asked for this booking (default: the resort's advance setting); staff may change it.
+    advance_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    deposit: DepositAtBookingIn | None = None
     terms_read_to_guest: bool = False
     # A6.5 / B8.12: phone and WhatsApp bookings are paid by a payment link.
     payment_option: str = Field(default="ADVANCE", pattern="^(ADVANCE|FULL)$")
@@ -125,20 +169,46 @@ def create_booking(body: StaffHoldIn, db: Session = Depends(get_db),
     _manual_allowed(body, user)
     resort = get_resort(db)
     mobile = normalise_mobile(body.mobile)
+    source = None
+    if body.booking_source_id is not None:
+        from app.services import booking_sources
+        source = booking_sources.get_source(db, resort, body.booking_source_id)
+        if not source["is_active"]:
+            raise HTTPException(422, f"The booking source {source['source_name']} is no longer in use")
+        body.channel = source["channel"]
+    sends_link = body.channel != "WALK_IN" and (source is None or source["sends_payment_link"])
     verified = body.channel == "WHATSAPP"
     cust = holds.find_or_create_customer(db, resort, mobile, body.full_name.strip(), body.email, verified)
     ctx = holds.HoldContext(channel=body.channel, accepted_by="STAFF_VERBAL", actor_user_id=user.user_id,
                             mobile_verified=verified, idempotency_key=idempotency_key)
     cfg = config_service.effective_config(db, resort.id)
-    if body.channel != "WALK_IN" and cfg.payment_link_validity_minutes is None:
+    if sends_link and cfg.payment_link_validity_minutes is None:
         raise HTTPException(409, "Payment links are switched off until the administrator sets the link validity")
     b = holds.create_hold(db, resort, body.to_request(), cust, ctx, body.terms_read_to_guest)
+    if source:
+        b.booking_source_id = source["id"]
+    if body.advance_amount is not None:
+        # 18 Dec 2026: staff may ask for a different advance on this booking. It becomes the booking's advance
+        # (the non-refundable part, as the resort's default advance is).
+        from app.services.pricing import money as _money
+        adv = _money(body.advance_amount)
+        if adv > b.total_amount:
+            raise HTTPException(422, f"The advance cannot be more than the total {terms_service.fmt_inr(b.total_amount)}")
+        if adv != b.non_refundable_amount:
+            write_audit(db, resort_id=resort.id, actor_user_id=user.user_id, entity_name="bookings",
+                        entity_id=b.booking_reference, action="ADVANCE_CHANGED",
+                        before={"advance": str(b.non_refundable_amount)}, after={"advance": str(adv)})
+            b.non_refundable_amount = adv
+        db.flush()
+    if body.deposit:
+        operations.collect_deposit(db, resort, b, body.deposit.amount, body.deposit.method, body.deposit.reference,
+                                   user.user_id, stage="BOOKING")
     if body.whatsapp_opt_in:
         from app.services import messaging
         messaging.record_consent(db, cust.id, True, body.channel, user.user_id)
     b.customer_mobile_verified = cust.mobile_verified_at is not None
     # D-39: a walk-in guest pays at the desk (cash or UPI, verified by a second person); no payment link.
-    if body.channel != "WALK_IN" and not db.scalar(select(PaymentLink).where(PaymentLink.booking_id == b.id)):
+    if sends_link and not db.scalar(select(PaymentLink).where(PaymentLink.booking_id == b.id)):
         # B8.12: the dates are held for exactly the link's validity.
         expires = datetime.now(timezone.utc) + timedelta(minutes=cfg.payment_link_validity_minutes)
         alloc = db.get(InventoryAllocation, b.inventory_allocation_id)
@@ -150,6 +220,13 @@ def create_booking(body: StaffHoldIn, db: Session = Depends(get_db),
         from app.services import enquiries
         enquiries.link_booking(db, body.enquiry_id, b.id)
     return _staff_view(db, b)
+
+
+@router.get("/booking-sources")
+def booking_source_list(db: Session = Depends(get_db), _: CurrentUser = Depends(require_employee)):
+    """18 Dec 2026: the active booking sources, for the staff booking page."""
+    from app.services import booking_sources
+    return booking_sources.list_sources(db, get_resort(db), active_only=True)
 
 
 @router.get("/bookings")
@@ -219,8 +296,17 @@ def _staff_view(db: Session, b: Booking) -> dict:
             "cancellation_reason": b.cancellation_reason,
             "policy": (b.cancellation_policy_snapshot or {}),
             "guest_rows": _guest_rows(db, b), "deposit": _deposit(db, b),
-            "checked_in_at": b.checked_in_at, "checked_out_at": b.checked_out_at,
-            "id_copies": operations.id_copies(db, b)}
+            "checked_in_at": b.checked_in_at, "checked_out_at": b.checked_out_at, "bill_sent_at": b.bill_sent_at,
+            "id_copies": operations.id_copies(db, b), "booking_source": _source_name(db, b),
+            "deposit_default": config_service.effective_config(db, b.resort_id).security_deposit_amount,
+            "id_copies_enabled": bool(config_service.effective_config(db, b.resort_id).id_copy_retention_days)}
+
+
+def _source_name(db: Session, b: Booking) -> str | None:
+    if not b.booking_source_id:
+        return None
+    return db.execute(text("SELECT source_name FROM resort_app.booking_sources WHERE id = :i"),
+                      {"i": b.booking_source_id}).scalar()
 
 
 def _guest_rows(db: Session, b: Booking) -> list[dict]:
@@ -233,7 +319,8 @@ def _guest_rows(db: Session, b: Booking) -> list[dict]:
 def _deposit(db: Session, b: Booking) -> dict | None:
     from sqlalchemy import text as sa_text
     r = db.execute(sa_text("SELECT amount, method::text AS method, reference, status, deduction, deduction_reason, "
-                           "collected_at, returned_at FROM resort_app.security_deposits WHERE booking_id = :b"),
+                           "collected_at, returned_at, collected_stage, refund_method::text AS refund_method, "
+                           "refund_reference FROM resort_app.security_deposits WHERE booking_id = :b"),
                    {"b": b.id}).first()
     return dict(r._mapping) if r else None
 
@@ -252,6 +339,34 @@ def balance_link(reference: str, body: LinkIn, db: Session = Depends(get_db),
     link = payments.create_link(db, resort, b, purpose="BALANCE", option="BALANCE", via_whatsapp=body.send_whatsapp,
                                 via_email=body.send_email, actor=user.user_id)
     return {"id": link.id, "url": link.short_url, "amount": link.amount, "expires_at": link.expires_at}
+
+
+class UpiQrIn(BaseModel):
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+
+
+@router.get("/bookings/{reference}/upi-qr")
+def upi_qr(reference: str, amount: Decimal | None = Query(default=None, gt=0), db: Session = Depends(get_db),
+           _: CurrentUser = Depends(require_permission("payment_link.manage"))):
+    """4 Dec 2026: QR code for the amount to pay, from the resort's main UPI ID (shown to staff)."""
+    from app.services import upi_qr as uq
+    return uq.for_booking(db, get_resort(db), _booking(db, reference), amount)
+
+
+@router.post("/bookings/{reference}/upi-qr/send")
+def send_upi_qr(reference: str, body: UpiQrIn, db: Session = Depends(get_db),
+                user: CurrentUser = Depends(require_permission("payment_link.manage"))):
+    """Send the QR code to the guest on WhatsApp (inside the 24-hour window)."""
+    from app.services import upi_qr as uq
+    return uq.send(db, get_resort(db), _booking(db, reference), body.amount, user.user_id)
+
+
+@router.post("/bookings/{reference}/share-whatsapp")
+def share_payment_whatsapp(reference: str, db: Session = Depends(get_db),
+                           user: CurrentUser = Depends(require_permission("payment_link.manage"))):
+    """9 Dec 2026: send the guest the payment link and the UPI QR code on WhatsApp in one message."""
+    from app.services import upi_qr as uq
+    return uq.share_payment(db, get_resort(db), _booking(db, reference), user.user_id)
 
 
 @router.get("/payment-links")
@@ -291,10 +406,26 @@ def pending_offline(db: Session = Depends(get_db),
     from sqlalchemy import text as sa_text
     rows = db.execute(sa_text(
         "SELECT p.id, p.amount, p.method::text AS method, p.offline_reference, p.created_at, b.booking_reference, "
-        "u.display_name AS recorded_by, p.recorded_by_user_id FROM resort_app.payments p "
+        "u.display_name AS recorded_by, p.recorded_by_user_id, b.package_code, "
+        "(SELECT max(f.id) FROM resort_app.payment_proofs f WHERE f.payment_id = p.id) AS proof_id, "
+        "(SELECT f.read_amount FROM resort_app.payment_proofs f WHERE f.payment_id = p.id ORDER BY f.id DESC LIMIT 1) "
+        "AS proof_amount FROM resort_app.payments p "
         "JOIN resort_app.bookings b ON b.id = p.booking_id LEFT JOIN resort_app.users u ON u.id = p.recorded_by_user_id "
         "WHERE p.is_offline AND p.status = 'PENDING' ORDER BY p.id"))
     return [dict(r._mapping) for r in rows]
+
+
+@router.get("/payment-proofs/{proof_id}")
+def payment_proof(proof_id: int, db: Session = Depends(get_db),
+                  _: CurrentUser = Depends(require_permission("payment.verify_offline"))):
+    """12 Dec 2026: the payment screenshot a guest sent on WhatsApp."""
+    from fastapi import Response
+    from sqlalchemy import text as sa_text
+    row = db.execute(sa_text("SELECT content, mime_type FROM resort_app.payment_proofs WHERE id = :i"),
+                     {"i": proof_id}).first()
+    if row is None:
+        raise HTTPException(404, "Screenshot not found")
+    return Response(bytes(row.content), media_type=row.mime_type, headers={"Cache-Control": "no-store"})
 
 
 class VerifyIn(BaseModel):
@@ -325,9 +456,41 @@ def staff_receipt(reference: str, payment_id: int, db: Session = Depends(get_db)
 @router.post("/bookings/{reference}/invoice", status_code=201)
 def issue_invoice(reference: str, db: Session = Depends(get_db),
                   user: CurrentUser = Depends(require_permission("invoice.issue"))):
-    """D-27 (decided): the tax invoice is issued at check-out."""
-    inv = invoices.issue_invoice(db, get_resort(db), _booking(db, reference), user.user_id)
+    """D-27 (decided): the tax invoice is issued at check-out. Issued after check-out, it goes to the guest's
+    WhatsApp as a PDF, as at check-out (12 Dec 2026)."""
+    resort, b = get_resort(db), _booking(db, reference)
+    inv = invoices.issue_invoice(db, resort, b, user.user_id)
+    if b.status == "CHECKED_OUT":
+        invoices.send_bill(db, resort, b, inv)
     return invoices.document_view(inv)
+
+
+@router.post("/bookings/{reference}/send-bill")
+def send_bill(reference: str, db: Session = Depends(get_db),
+              user: CurrentUser = Depends(require_permission("invoice.issue"))):
+    """12 Dec 2026: send the bill (invoice PDF) to the guest's WhatsApp again."""
+    from app.services import messaging
+    from app.services.pdfs import latest_invoice
+    resort, b = get_resort(db), _booking(db, reference)
+    inv = latest_invoice(db, b.id)
+    if inv is None:
+        raise HTTPException(409, "No invoice has been issued for this booking yet")
+    nid = invoices.send_bill(db, resort, b, inv, resend=True)
+    if not nid:
+        raise HTTPException(409, "This booking has no mobile number")
+    status = db.execute(text("SELECT status, last_error FROM resort_app.notifications WHERE id = :i"), {"i": nid}).first()
+    write_audit(db, resort_id=resort.id, actor_user_id=user.user_id, entity_name="bookings",
+                entity_id=b.booking_reference, action="BILL_SENT_WHATSAPP", before=None,
+                after={"invoice": inv.document_number, "notification": nid})
+    if status.status == "SKIPPED_NO_CONSENT":
+        return {"queued": False, "message": "The guest has not agreed to WhatsApp messages, so the bill was not sent "
+                                            "on WhatsApp (it goes by email if the guest has one). Share it from the "
+                                            "invoice page instead."}
+    messaging.dispatch(db, limit=5, channel="WHATSAPP")
+    sent = db.execute(text("SELECT status, last_error FROM resort_app.notifications WHERE id = :i"), {"i": nid}).first()
+    if sent.status == "FAILED":
+        return {"queued": False, "message": f"WhatsApp did not accept the bill: {sent.last_error}"}
+    return {"queued": True, "message": f"Bill {inv.document_number} sent to the guest's WhatsApp."}
 
 
 @router.post("/invoices/{invoice_id}/print")

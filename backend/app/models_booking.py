@@ -124,6 +124,8 @@ class Booking(Base):
     discount_code: Mapped[str | None] = mapped_column(default=None)
     manual_discount_percent: Mapped[Decimal | None] = mapped_column(default=None)
     manual_discount_reason: Mapped[str | None] = mapped_column(default=None)
+    manual_discount_flat: Mapped[Decimal | None] = mapped_column(default=None)   # 18 Dec 2026: flat ₹ discount
+    booking_source_id: Mapped[int | None] = mapped_column(default=None)          # 18 Dec 2026: booking source
     discount_by_user_id: Mapped[int | None] = mapped_column(default=None)
     tax_amount: Mapped[Decimal | None]
     total_amount: Mapped[Decimal | None]
@@ -132,6 +134,7 @@ class Booking(Base):
     amount_paid: Mapped[Decimal]
     amount_due: Mapped[Decimal]
     whole_resort: Mapped[bool]
+    package_code: Mapped[str | None] = mapped_column(default=None)   # CR-8: CORPORATE = day outing
     rounding_adjustment: Mapped[Decimal]
     price_list_as_of: Mapped[datetime | None]
     customer_mobile_verified: Mapped[bool]
@@ -144,6 +147,7 @@ class Booking(Base):
     enquiry_id: Mapped[int | None]
     checked_in_at: Mapped[datetime | None]
     checked_out_at: Mapped[datetime | None]
+    bill_sent_at: Mapped[datetime | None]          # 12 Dec 2026: the bill went to the guest's WhatsApp
     amount_refunded: Mapped[Decimal]
     next_due_at: Mapped[datetime | None]
     payment_state_updated_at: Mapped[datetime | None]
@@ -256,6 +260,22 @@ class GuestChargeRule(Base):
     charge_per_guest: Mapped[Decimal]
     valid_from: Mapped[date]
     valid_to: Mapped[date | None]
+    is_active: Mapped[bool]
+    recorded_at: Mapped[datetime]
+    superseded_at: Mapped[datetime | None]
+    supersedes_id: Mapped[int | None]
+
+
+class ChildAgeCharge(Base):
+    """14 Dec 2026: what a child of an age band pays per night for an extra bed (0 = free)."""
+    __tablename__ = "child_age_charges"
+    __table_args__ = _S
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    resort_id: Mapped[int] = mapped_column(ForeignKey("resort_app.resorts.id"))
+    age_from: Mapped[int]
+    age_to: Mapped[int]
+    charge_per_night: Mapped[Decimal]
+    label: Mapped[str | None]
     is_active: Mapped[bool]
     recorded_at: Mapped[datetime]
     superseded_at: Mapped[datetime | None]

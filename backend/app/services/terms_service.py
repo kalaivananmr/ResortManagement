@@ -16,12 +16,16 @@ from app.models import Resort, ResortConfiguration, TermsVersion
 from app.services.audit import write_audit
 from app.services.config_service import effective_config
 
-DOCUMENT_TYPES = ("TERMS", "HOUSE_RULES", "PRIVACY_NOTICE")
+DOCUMENT_TYPES = ("TERMS", "HOUSE_RULES", "PRIVACY_NOTICE", "CORPORATE_TERMS")   # CR-8: corporate package terms
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 
 ALCOHOL_TEXT = {
     "PRIVATE_ROOMS_ONLY": "permitted only inside private rooms",
     "NOT_PERMITTED": "not permitted on resort premises",
+}
+CORPORATE_ALCOHOL_TEXT = {
+    "OUTSIDE_ALLOWED": "guests may bring their own (outside) alcohol.",
+    "NOT_PERMITTED": "no alcohol is allowed on the premises during the outing.",
 }
 PET_TEXT = {
     "NOT_PERMITTED": "Pets are not permitted on the resort premises.",
@@ -69,6 +73,12 @@ def placeholder_values(resort: Resort, cfg: ResortConfiguration) -> dict[str, st
         "smoking_cleaning_fee": fmt_inr(cfg.smoking_cleaning_fee),
         "outside_alcohol_rule": ALCOHOL_TEXT.get(cfg.outside_alcohol_policy or ""),
         "pet_rule": PET_TEXT.get(cfg.pet_policy or ""),
+        "corporate_rate_per_person": fmt_inr(cfg.corporate_rate_per_person),
+        "corporate_min_persons": str(cfg.corporate_min_persons) if cfg.corporate_min_persons else None,
+        "corporate_max_persons": str(cfg.corporate_max_persons) if cfg.corporate_max_persons else None,
+        "corporate_check_in_time": fmt_time(cfg.corporate_check_in_time),
+        "corporate_check_out_time": fmt_time(cfg.corporate_check_out_time),
+        "corporate_alcohol_rule": CORPORATE_ALCOHOL_TEXT.get(cfg.corporate_alcohol_policy or ""),
     }
 
 

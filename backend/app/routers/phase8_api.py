@@ -26,8 +26,9 @@ def my_bookings(db: Session = Depends(get_db), g: otp.GuestSession = Depends(otp
     rows = db.execute(text("""
         SELECT b.booking_reference AS reference, b.status::text AS status, b.check_in, b.check_out, b.guest_count,
                b.total_amount, b.amount_due, b.payment_state::text AS payment_state, b.whole_resort, b.discount_amount,
-               (SELECT string_agg(r.room_name, ' + ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
-                 JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id) AS rooms
+               (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)
+                     ELSE (SELECT string_agg(r.room_name, ' + ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
+                     JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id) END) AS rooms
           FROM resort_app.bookings b WHERE b.customer_id = :c AND b.status::text <> 'EXPIRED'
          ORDER BY b.check_in DESC"""), {"c": g.customer.id}).all()
     return [dict(r._mapping) for r in rows]

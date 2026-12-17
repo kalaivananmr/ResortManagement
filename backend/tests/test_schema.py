@@ -45,6 +45,23 @@ PHASE2_TABLES = {
     "room_types": {"id", "resort_id", "type_name", "description", "size_sqft", "max_guests", "standard_guest_count",
                    "is_active", "created_at", "updated_at"},
     "user_menu_access": {"user_id", "menu_code", "granted", "updated_by_user_id", "updated_at"},
+    # 10 Dec 2026 accounts (migration 0021)
+    "expenses": {"id", "resort_id", "expense_date", "category", "amount", "paid_to", "payment_mode", "bill_reference",
+                 "note", "created_by_user_id", "created_at", "voided_at", "voided_by_user_id", "void_reason"},
+    # 11 Dec 2026 account categories and other income (migration 0023)
+    "account_categories": {"id", "resort_id", "kind", "code", "label", "in_profit", "needs_note", "is_active",
+                           "sort_order", "created_by_user_id", "created_at"},
+    "incomes": {"id", "resort_id", "income_date", "category", "amount", "received_from", "payment_mode", "reference",
+                "note", "created_by_user_id", "created_at", "voided_at", "voided_by_user_id", "void_reason"},
+    # 12 Dec 2026 UPI payment screenshots (migration 0025)
+    "payment_proofs": {"id", "resort_id", "booking_id", "payment_id", "conversation_id", "provider_media_id",
+                       "mime_type", "content", "read_reference", "read_amount", "ocr_text", "created_at"},
+    # 14 Dec 2026 child charges by age band (migration 0027)
+    "child_age_charges": {"id", "resort_id", "age_from", "age_to", "charge_per_night", "label", "is_active",
+                          "recorded_at", "superseded_at", "supersedes_id"},
+    # 10 Dec 2026 mobile apps (migration 0022)
+    "app_keys": {"id", "resort_id", "app_code", "user_id", "key_hash", "key_hint", "created_by_user_id", "created_at",
+                 "revoked_at", "revoked_by_user_id", "last_used_at"},
     "retention_runs": {"id", "resort_id", "cutoff_date", "customers_anonymised", "ran_at"},
     "backup_runs": {"id", "kind", "started_at", "finished_at", "succeeded", "details"},
     "security_events": {"id", "event_type", "source", "details", "created_at"},
@@ -52,16 +69,23 @@ PHASE2_TABLES = {
     "guest_id_documents": {"id", "booking_guest_id", "content_type", "encrypted_content", "size_bytes",
                            "uploaded_by_user_id", "uploaded_at", "delete_after", "purged_at"},
     "security_deposits": {"id", "booking_id", "amount", "method", "reference", "collected_by_user_id", "collected_at",
-                          "status", "deduction", "deduction_reason", "returned_by_user_id", "returned_at"},
+                          "status", "deduction", "deduction_reason", "returned_by_user_id", "returned_at",
+                          "collected_stage", "refund_method", "refund_reference"},     # 18 Dec 2026 (0029)
+    "booking_sources": {"id", "resort_id", "source_name", "channel", "sends_payment_link", "sort_order", "is_active",
+                        "created_at", "updated_at"},                                   # 18 Dec 2026 (0029)
 }
 PHASE2_COLUMNS = {
     "inventory_allocations": {"client_ip", "device_id"},
     "bookings": {"whole_resort", "rounding_adjustment", "price_list_as_of", "customer_mobile_verified",
                  "discount_rule_id", "discount_code", "manual_discount_percent", "manual_discount_reason",
-                 "discount_by_user_id"},
+                 "discount_by_user_id",
+                 "package_code",    # 8 Dec 2026 CR-8 corporate package (migration 0017)
+                 "bill_sent_at",    # 12 Dec 2026 bill sent on WhatsApp (migration 0024)
+                 "booking_source_id", "manual_discount_flat"},   # 18 Dec 2026 (migration 0029)
     "booking_price_lines": {"room_id", "tax_detail", "amendment_id", "discount_amount"},
     "enquiries": {"booking_id", "request_type", "adults", "child_ages", "room_ids", "whole_resort",
-                  "food_requirements", "availability_result", "quoted_total", "quoted_at", "follow_up_at", "remarks"},
+                  "food_requirements", "availability_result", "quoted_total", "quoted_at", "follow_up_at", "remarks",
+                  "package"},   # 14 Dec 2026 corporate enquiries (migration 0028)
     "pricing_rules": {"room_id"},
     "resort_configuration": {"children_count_in_standard", "free_child_max_age", "quote_validity_minutes",
                              "otp_validity_minutes", "otp_max_attempts", "otp_requests_per_mobile_per_hour",
@@ -71,7 +95,12 @@ PHASE2_COLUMNS = {
                              "security_deposit_amount", "id_copy_retention_days", "late_arrival_alert_hours",
                              "food_late_change_allowed", "staff_hours_start", "staff_hours_end",
                              "chatbot_enabled", "chatbot_unanswered_limit", "personal_data_retention_years",
-                             "personal_data_retention_months", "manual_discount_max_percent"},
+                             "personal_data_retention_months", "manual_discount_max_percent",
+                             "rooms_bookable_separately", "advance_type",   # 4 Dec 2026 CR-6, CR-7
+                             "corporate_enabled", "corporate_rate_per_person", "corporate_min_persons",
+                             "corporate_max_persons", "corporate_check_in_time", "corporate_check_out_time",
+                             "corporate_alcohol_policy",   # 8 Dec 2026 CR-8 (migration 0017)
+                             "gst_enabled"},   # 9 Dec 2026 GST switch (migration 0020)
     "data_subject_requests": {"channel", "details", "due_at", "recorded_by_user_id"},
     "booking_food_selections": {"updated_at", "updated_by_user_id"},
     "whatsapp_conversations": {"bot_context", "assigned_user_id", "handover_at", "closed_at", "updated_at"},
@@ -81,8 +110,10 @@ PHASE2_COLUMNS = {
     "notifications": {"fallback_of_id"},
     "resorts": {"legal_name", "gstin", "billing_address", "state_name", "invoice_prefix",
                 "brand_color",   # application colour picked by the administrator
-                "property_type", "whole_property_capacity", "upi_ids"},   # v1.1 CR-1, CR-3
+                "property_type", "whole_property_capacity", "upi_ids",   # v1.1 CR-1, CR-3
+                "payment_check_mobile"},   # 12 Dec 2026 payment check on WhatsApp (migration 0025)
     "refunds": {"refund_type"},
+    "users": {"username", "password_hash"},     # 12 Dec 2026 local staff sign-in (migration 0026)
     "invoices": {"refund_id", "printed_count"},
 }
 
@@ -103,7 +134,7 @@ def test_schema_matches_consolidated_spec(runtime_tx):
     assert set(actual) == set(expected), f"table mismatch: {set(actual) ^ set(expected)}"
     for t, cols in expected.items():
         assert actual[t] == cols, f"{t}: {actual[t] ^ cols}"
-    assert len(actual) == 60
+    assert len(actual) == 67    # + booking_sources (migration 0029)
 
 
 def test_api_connects_as_non_owner_runtime_role(runtime_tx):

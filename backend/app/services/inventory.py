@@ -67,9 +67,37 @@ def _label(b: dict) -> str:
     return "BOOKED" if b["status"] == "CONFIRMED" else "HELD"
 
 
+RANK = {"BOOKED": 3, "HELD": 2, "BLOCKED": 1}
+
+
+def day_status(d: date, rooms, taken: list[dict]) -> str:
+    """13 Dec 2026: one status for the day, as the booking calendars colour it (no references, so guests may see
+    it): FREE (everything free), PARTLY (some rooms free), else the strongest of BOOKED, HELD (in progress: dates
+    held while the payment is awaited) and BLOCKED."""
+    hits = [b for b in taken if b["start_date"] <= d < b["end_date"]]
+    busy_rooms = {b["room_id"] for b in hits}
+    if not busy_rooms:
+        return "FREE"
+    if any(r.id not in busy_rooms for r in rooms):
+        return "PARTLY"
+    return max((_label(b) for b in hits), key=lambda s: RANK[s])
+
+
+def unavailable_dates(db: Session, resort: Resort, start: date, end: date) -> list[str]:
+    """The nights the whole property cannot be booked (for the WhatsApp booking form's calendar)."""
+    rooms = active_rooms(db, resort.id)
+    taken = busy(db, resort.id, start, end)
+    out, d = [], start
+    while d < end:
+        if day_status(d, rooms, taken) != "FREE":
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
 def calendar(db: Session, resort: Resort, start: date, days: int, detail: bool) -> dict:
-    """Per-room status for each night. Public view shows only FREE / UNAVAILABLE (A5.2:
-    availability is informational until a hold is created)."""
+    """Per-room status for each night. Public view shows only FREE / UNAVAILABLE per room (A5.2:
+    availability is informational until a hold is created); each day also has its day_status (no references)."""
     days = max(1, min(days, 62))
     end = start + timedelta(days=days)
     rooms = active_rooms(db, resort.id)
@@ -89,7 +117,8 @@ def calendar(db: Session, resort: Resort, start: date, days: int, detail: bool) 
             else:
                 cell[r.id] = {"status": "UNAVAILABLE"}
         out.append({"date": d, "rooms": cell,
-                    "whole_resort_free": all(c["status"] == "FREE" for c in cell.values())})
+                    "whole_resort_free": all(c["status"] == "FREE" for c in cell.values()),
+                    "day_status": day_status(d, rooms, taken)})
     return {"start": start, "days": days,
             "rooms": [{"id": r.id, "code": r.room_code, "name": r.room_name, "max_guests": r.max_guests}
                       for r in rooms],
@@ -111,7 +140,7 @@ def insert_allocation(db: Session, alloc: InventoryAllocation, room_ids: list[in
         sp.rollback()
         name = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
         if name == ROOM_CONFLICT:
-            raise HTTPException(409, {"message": f"The selected room(s) are not available for these dates ({what})",
+            raise HTTPException(409, {"message": f"The villa is not available for these dates ({what})",
                                       "constraint": name}) from exc
         raise
 

@@ -41,6 +41,20 @@ class GuestId(BaseModel):
 class DepositIn(BaseModel):
     method: str = Field(pattern="^(CASH|UPI)$")
     reference: str | None = Field(default=None, max_length=120)
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)   # 18 Dec 2026: editable
+
+
+class DepositCollectIn(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    method: str = Field(pattern="^(CASH|UPI)$")
+    reference: str | None = Field(default=None, max_length=120)
+
+
+class DepositRefundIn(BaseModel):
+    deduction: Decimal = Field(default=Decimal(0), ge=0)
+    deduction_reason: str | None = Field(default=None, max_length=500)
+    method: str = Field(default="", pattern="^(CASH|UPI|)$")
+    reference: str | None = Field(default=None, max_length=120)
 
 
 class CheckInIn(BaseModel):
@@ -59,12 +73,32 @@ def check_in(ref: str, body: CheckInIn, db: Session = Depends(get_db), user: Cur
 class CheckOutIn(BaseModel):
     deposit_deduction: Decimal = Field(default=Decimal(0), ge=0)
     deduction_reason: str | None = Field(default=None, max_length=500)
+    # 18 Dec 2026: refund the deposit now (CASH or UPI), or leave it empty to refund it after check-out.
+    deposit_refund_method: str | None = Field(default=None, pattern="^(CASH|UPI)$")
+    deposit_refund_reference: str | None = Field(default=None, max_length=120)
 
 
 @router.post("/bookings/{ref}/check-out")
 def check_out(ref: str, body: CheckOutIn, db: Session = Depends(get_db), user: CurrentUser = Desk):
     return operations.check_out(db, get_resort(db), _b(db, ref), body.deposit_deduction, body.deduction_reason,
-                                user.user_id)
+                                user.user_id, body.deposit_refund_method, body.deposit_refund_reference)
+
+
+@router.post("/bookings/{ref}/deposit", status_code=201)
+def collect_deposit(ref: str, body: DepositCollectIn, db: Session = Depends(get_db), user: CurrentUser = Desk):
+    """18 Dec 2026: take the security deposit before check-in (at or after booking)."""
+    b = _b(db, ref)
+    dep = operations.collect_deposit(db, get_resort(db), b, body.amount, body.method, body.reference, user.user_id,
+                                     stage="CHECK_IN" if b.status == "CHECKED_IN" else "BOOKING")
+    return {"deposit_id": dep}
+
+
+@router.post("/bookings/{ref}/deposit/refund")
+def refund_deposit(ref: str, body: DepositRefundIn, db: Session = Depends(get_db), user: CurrentUser = Desk):
+    """18 Dec 2026: refund the security deposit after check-out, in cash or by UPI, less any deduction."""
+    back = operations.refund_deposit(db, get_resort(db), _b(db, ref), body.deduction, body.deduction_reason,
+                                     body.method, body.reference, user.user_id)
+    return {"refunded": back}
 
 
 @router.post("/bookings/{ref}/early-check-in")

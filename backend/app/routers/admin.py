@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, get_resort, require_admin, require_permission
 from app.db import get_db
 from app.models import AuditLog, Permission, Role, RolePermission, User, UserRole
-from app.services import config_service, terms_service
+from app.services import config_service, keycloak_admin, local_auth, terms_service
 from app.services.audit import write_audit
 from app.services.config_service import ConfigValues
 
@@ -35,6 +35,8 @@ class ResortUpdate(BaseModel):
     # CR-3: up to 9 UPI IDs for guests paying at the resort. Left out = unchanged.
     upi_ids: list[UpiId] | None = Field(default=None, max_length=9)
     property_type: str | None = Field(default=None, min_length=1, max_length=40)    # CR-1; left out = unchanged
+    # 12 Dec 2026: the resort's WhatsApp number asked "payment received? Yes / No". Left out = unchanged; "" = none.
+    payment_check_mobile: str | None = Field(default=None, max_length=20)
 
 
 RESORT_FIELDS = ["name", "timezone", "legal_name", "gstin", "billing_address", "state_name", "invoice_prefix"]
@@ -43,7 +45,7 @@ RESORT_FIELDS = ["name", "timezone", "legal_name", "gstin", "billing_address", "
 def _resort_out(r) -> dict:
     return {"id": r.id, "code": r.code, **{f: getattr(r, f) for f in RESORT_FIELDS},
             "upi_ids": r.upi_ids or [], "property_type": r.property_type,
-            "whole_property_capacity": r.whole_property_capacity}
+            "whole_property_capacity": r.whole_property_capacity, "payment_check_mobile": r.payment_check_mobile}
 
 
 @router.get("/resort")
@@ -60,7 +62,8 @@ def update_resort(body: ResortUpdate, db: Session = Depends(get_db),
     except (ZoneInfoNotFoundError, ValueError):
         raise HTTPException(422, "Timezone must be an IANA identifier such as Asia/Kolkata")
     r = get_resort(db)
-    fields = RESORT_FIELDS + [f for f in ("upi_ids", "property_type") if getattr(body, f) is not None]
+    fields = RESORT_FIELDS + [f for f in ("upi_ids", "property_type", "payment_check_mobile")
+                              if getattr(body, f) is not None]
     before = {f: getattr(r, f) for f in fields}
     for f in RESORT_FIELDS:
         setattr(r, f, getattr(body, f))
@@ -71,6 +74,13 @@ def update_resort(body: ResortUpdate, db: Session = Depends(get_db),
         r.upi_ids = ids
     if body.property_type is not None:
         r.property_type = body.property_type.strip()
+    if body.payment_check_mobile is not None:
+        from app.services.otp import normalise_mobile
+        try:
+            r.payment_check_mobile = normalise_mobile(body.payment_check_mobile) if body.payment_check_mobile.strip() \
+                else None
+        except Exception:   # noqa: BLE001
+            raise HTTPException(422, "Enter the payment check WhatsApp number as a mobile number, e.g. +91 98450 12345")
     from app.services.audit import changed_only
     b, a = changed_only(before, {f: getattr(r, f) for f in fields})
     if a:
@@ -199,7 +209,8 @@ def access_matrix(db: Session = Depends(get_db)):
         "users": [{"id": u.id, "display_name": u.display_name, "email": u.email, "is_active": u.is_active,
                    "created_at": u.created_at,
                    "roles": sorted(rc for uid, rc in user_roles if uid == u.id)} for u in users],
-        "identity_provider": "Keycloak realm 'lakshmi-resort' (staff MFA: TOTP required)",
+        "identity_provider": "Administrators: Keycloak realm 'lakshmi-resort' (authenticator app required). "
+                             "Other staff: user name and password of this application",
     }
 
 
@@ -219,6 +230,7 @@ def _user_access(db: Session, resort, u: User) -> dict:
     eff = menus.effective(roles, perms, overrides)
     admin = "ADMIN" in roles
     return {"id": u.id, "display_name": u.display_name, "email": u.email, "is_active": u.is_active,
+            "username": u.username, "local_sign_in": u.password_hash is not None,
             "roles": sorted(roles), "is_employee": bool(roles & auth.EMPLOYEE_ROLES),
             "menus": {m.code: {"default": m.default(roles, perms), "override": overrides.get(m.code),
                                "has": m.code in eff.menus,
@@ -232,12 +244,136 @@ def user_access(db: Session = Depends(get_db), _: CurrentUser = Depends(require_
     they have it by role, and the administrator's change if any."""
     from app import menus
     resort = get_resort(db)
-    users = db.scalars(select(User).where(User.resort_id == resort.id).order_by(User.id)).all()
+    # The Android apps' own users are managed under Mobile apps, not here; deleted (switched off) users are hidden.
+    users = db.scalars(select(User).where(User.resort_id == resort.id, User.is_active.is_(True),
+                                          ~User.identity_provider_subject.startswith("app:")).order_by(User.id)).all()
     rows = [_user_access(db, resort, u) for u in users]
     return {"menus": [{**m.out(), "default_text": m.default_text, "grantable": m.grantable,
                        "removable": m.removable} for m in menus.MENUS],
             "users": [r for r in rows if r["is_employee"]],
-            "guests_hidden": sum(not r["is_employee"] for r in rows)}
+            "guests_hidden": sum(not r["is_employee"] for r in rows),
+            # 12 Dec 2026: staff are always added here with the default password; an administrator account needs
+            # the Keycloak link (administrators keep the authenticator app).
+            "can_create_staff": True, "staff_roles": _creatable_roles(),
+            "default_password": local_auth.DEFAULT_PASSWORD}
+
+
+def _creatable_roles() -> list[str]:
+    return [r for r in keycloak_admin.STAFF_ROLES if r != "ADMIN" or keycloak_admin.configured()]
+
+
+class StaffUserIn(BaseModel):
+    username: str = Field(pattern=r"^[A-Za-z0-9._-]{3,40}$")
+    first_name: str = Field(min_length=1, max_length=60)
+    last_name: str = Field(default="", max_length=60)
+    email: str | None = Field(default=None, max_length=254, pattern=r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    role: str
+
+
+@router.post("/staff-users", status_code=201)
+def create_staff_user(body: StaffUserIn, db: Session = Depends(get_db),
+                      user: CurrentUser = Depends(require_permission("users.manage"))):
+    """CR-11 (8 Dec 2026), changed 12 Dec 2026: the administrator adds a staff member here and the account appears
+    in this list at once. Staff other than administrators get a sign-in of this service (no Keycloak) with the
+    default password 'muttram@1'. An administrator account is still made in Keycloak with a temporary password and
+    the authenticator app."""
+    resort = get_resort(db)
+    role = db.scalar(select(Role).where(Role.resort_id == resort.id, Role.role_code == body.role))
+    if role is None or body.role not in keycloak_admin.STAFF_ROLES:
+        raise HTTPException(422, f"Role must be one of {', '.join(keycloak_admin.STAFF_ROLES)}")
+    name = f"{body.first_name.strip()} {body.last_name.strip()}".strip()
+    email = (body.email or "").strip().lower() or None
+    if body.role == "ADMIN":
+        uid, pw = keycloak_admin.create_staff_user(body.username, body.first_name.strip(), body.last_name.strip(),
+                                                   email, body.role)
+        username, pw_hash = None, None
+    else:
+        from sqlalchemy import func
+        taken = db.scalar(select(User.id).where(User.resort_id == resort.id,
+                                                func.lower(User.username) == body.username.lower()))
+        if taken:
+            raise HTTPException(409, f"A user called '{body.username}' already exists")
+        uid, pw = f"{local_auth.SUBJECT_PREFIX}{body.username.lower()}", local_auth.DEFAULT_PASSWORD
+        username, pw_hash = body.username, local_auth.hash_password(pw)
+    u = User(resort_id=resort.id, identity_provider_subject=uid, display_name=name, is_active=True,
+             email=email, created_at=datetime.now().astimezone(), username=username, password_hash=pw_hash)
+    db.add(u)
+    db.flush()
+    db.add(UserRole(user_id=u.id, role_id=role.id))
+    db.flush()
+    write_audit(db, resort_id=resort.id, actor_user_id=user.user_id, entity_name="users", entity_id=u.id,
+                action="STAFF_USER_CREATED", before=None,
+                after={"username": body.username, "name": name, "role": body.role, "email": u.email})
+    return {"user": _user_access(db, resort, u), "username": body.username, "temporary_password": pw,
+            "local_sign_in": pw_hash is not None}
+
+
+@router.post("/staff-users/{user_id}/reset-password")
+def reset_staff_password(user_id: int, db: Session = Depends(get_db),
+                         user: CurrentUser = Depends(require_permission("users.manage"))):
+    """12 Dec 2026: set a staff member's password back to the default ('muttram@1')."""
+    resort = get_resort(db)
+    u = db.get(User, user_id)
+    if u is None or u.resort_id != resort.id:
+        raise HTTPException(404, "User not found")
+    if u.password_hash is None:
+        raise HTTPException(409, "This user signs in through the administrator sign-in (Keycloak); "
+                                 "reset the password there")
+    u.password_hash = local_auth.hash_password(local_auth.DEFAULT_PASSWORD)
+    write_audit(db, resort_id=resort.id, actor_user_id=user.user_id, entity_name="users", entity_id=u.id,
+                action="PASSWORD_RESET", before=None, after={"username": u.username})
+    return {"username": u.username, "password": local_auth.DEFAULT_PASSWORD}
+
+
+@router.delete("/staff-users/{user_id}")
+def delete_staff_user(user_id: int, db: Session = Depends(get_db),
+                      user: CurrentUser = Depends(require_permission("users.manage"))):
+    """Release 1.7.0: the administrator deletes a staff user. The person can no longer sign in, and the user name
+    can be given to someone new. A user who never did anything is removed completely; a user whose name is on
+    bookings, payments or the audit log is switched off instead, so those records keep their name."""
+    from sqlalchemy.exc import IntegrityError
+    resort = get_resort(db)
+    u = db.get(User, user_id)
+    if u is None or u.resort_id != resort.id or u.identity_provider_subject.startswith("app:"):
+        raise HTTPException(404, "User not found")
+    if u.id == user.user_id:
+        raise HTTPException(422, "You cannot delete your own account")
+    roles = set(db.scalars(select(Role.role_code).join(UserRole, UserRole.role_id == Role.id)
+                           .where(UserRole.user_id == u.id)))
+    if "ADMIN" in roles:
+        admins = db.scalar(select(func.count()).select_from(User).join(UserRole, UserRole.user_id == User.id)
+                           .join(Role, Role.id == UserRole.role_id)
+                           .where(User.resort_id == resort.id, User.is_active.is_(True), Role.role_code == "ADMIN"))
+        if admins <= 1:
+            raise HTTPException(422, "This is the only administrator; add another administrator first")
+    local = u.password_hash is not None or u.identity_provider_subject.startswith(local_auth.SUBJECT_PREFIX)
+    kc_deleted = False
+    if not local and keycloak_admin.configured():
+        keycloak_admin.delete_user(u.identity_provider_subject)     # the administrator sign-in account too
+        kc_deleted = True
+    info = {"name": u.display_name, "username": u.username, "roles": sorted(roles), "email": u.email}
+    removed = False
+    # A Keycloak account that could not be deleted keeps its row (switched off): removing the row would let the
+    # next Keycloak sign-in create the user again.
+    if local or kc_deleted:
+        try:
+            with db.begin_nested():
+                db.delete(u)
+                db.flush()
+            removed = True
+        except IntegrityError:          # the name is on bookings, payments or the audit log
+            db.expire_all()
+            u = db.get(User, user_id)
+    if not removed:
+        u.is_active = False
+        u.password_hash = None
+        u.username = None
+        if local:       # frees the user name; a Keycloak subject is kept so that sign-in stays refused
+            u.identity_provider_subject = f"deleted:{u.id}:{u.identity_provider_subject}"[:200]
+        db.flush()
+    write_audit(db, resort_id=resort.id, actor_user_id=user.user_id, entity_name="users", entity_id=user_id,
+                action="STAFF_USER_DELETED", before=info, after={"removed": removed, "switched_off": not removed})
+    return {"deleted": True, "removed": removed, "name": info["name"]}
 
 
 class UserAccessIn(BaseModel):
