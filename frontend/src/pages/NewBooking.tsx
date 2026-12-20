@@ -45,6 +45,15 @@ export default function NewBooking() {
   // 18 Dec 2026: one box: "10%" = a percentage, "1000" = a flat amount in rupees.
   const [disc, setDisc] = useState({ manual_discount: '', manual_discount_reason: '', promo_code: '' })
   const discKind = discountKind(disc.manual_discount)
+  // 20 Dec 2026: the maximum manual discount is the administrator's setting (Resort configuration)
+  const [maxPct, setMaxPct] = useState<number | null | undefined>(undefined)
+  useEffect(() => {
+    api<{ configuration: { manual_discount_max_percent: number | string | null } }>('/api/staff/overview')
+      .then((o) => { const m = o.configuration.manual_discount_max_percent; setMaxPct(m === null || m === undefined ? null : Number(m)) })
+      .catch(() => setMaxPct(undefined))
+  }, [])
+  const discPct = /%\s*$/.test(disc.manual_discount) ? Number(disc.manual_discount.replace(/[%\s]/g, '')) : null
+  const overMax = maxPct != null && discPct != null && Number.isFinite(discPct) && discPct > maxPct
   const discBody = () => ({
     ...(disc.manual_discount.trim() ? { manual_discount: disc.manual_discount.trim(), manual_discount_reason: disc.manual_discount_reason } : {}),
     ...(disc.promo_code.trim() ? { promo_code: disc.promo_code.trim() } : {}),
@@ -102,7 +111,11 @@ export default function NewBooking() {
         <div className="row" style={{ marginTop: 10 }}>
           <label className="field"><span className="lbl">Discount (optional): 10% or 1000</span>
             <input data-testid="manual-pct" style={{ width: 140 }} placeholder="e.g. 10% or 1000" value={disc.manual_discount} onChange={(e) => { setDisc({ ...disc, manual_discount: e.target.value }); setQuote(null) }} />
-            {discKind && <small data-testid="manual-kind">{discKind}</small>}</label>
+            {discKind && <small data-testid="manual-kind">{discKind}</small>}
+            {maxPct !== undefined && <small data-testid="manual-max" className={overMax ? 'bad' : undefined} style={overMax ? { color: 'var(--bad, #b42318)' } : undefined}>
+              {maxPct === null ? 'Manual discounts are switched off (Resort configuration)'
+                : overMax ? `More than the maximum of ${maxPct}% (Resort configuration)`
+                : `Up to ${maxPct}% of the stay charges, or an amount up to that (Resort configuration)`}</small>}</label>
           <label className="field" style={{ flex: 1 }}><span className="lbl">Reason</span>
             <input data-testid="manual-reason" value={disc.manual_discount_reason} onChange={(e) => { setDisc({ ...disc, manual_discount_reason: e.target.value }); setQuote(null) }} /></label>
           <label className="field"><span className="lbl">Guest's promo code (optional)</span>

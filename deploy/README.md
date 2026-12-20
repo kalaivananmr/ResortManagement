@@ -2,6 +2,14 @@
 
 **Start with `Lakshmi_Resort_Deployment_Guide_v1.2.docx` in this folder.** It is written for the person at the resort and covers everything step by step. This page is a short summary for a technician.
 
+## Release 1.11.1 (20 December 2026)
+Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. No database change.
+
+* **Fixed: "422: manual_discount_percent: Input should be less than or equal to 100" when booking.** A booking page kept by the browser from before 1.11.0 sent the discount in the old "Discount %" field, which refused amounts. Both fields now take a percentage (`10%`) or a flat amount (`1000`); in the old field a number up to 100 is a percentage and a larger number an amount. There is no fixed limit of 100: the only maximum is **Resort configuration > manual discount maximum %**, shown under the discount box ("Up to 50% of the stay charges ...") and checked with the price (a flat amount as a share of the stay charges).
+* **The booking page is no longer kept by the browser after an update** (`Cache-Control: no-cache` on the page; the program files keep their long cache, as their names change with each release).
+* **Whole villa only: no "Some rooms free" on the booking calendars.** While rooms are not let separately (Resort configuration), a day with any room taken shows as booked, in progress or blocked.
+* Data note (resort's own data, not part of the update): single-room bookings made before the villa was booked as a whole only keep their rooms; cancel them from the booking page if they should no longer hold the dates.
+
 ## Release 1.11.0 (18 December 2026)
 Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. The update adds database migration 0029 (booking sources, flat discount, deposit refund details); it runs by itself.
 

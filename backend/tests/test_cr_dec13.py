@@ -56,3 +56,15 @@ def test_whatsapp_form_lists_the_taken_nights(client, R):
     ci = date.fromisoformat(s["check_in"])
     assert s["check_in"] in data["unavailable_dates"] and str(ci + timedelta(days=1)) in data["unavailable_dates"]
     assert data["min_date"] <= min(data["unavailable_dates"]) and max(data["unavailable_dates"]) <= data["max_date"]
+
+
+def test_whole_villa_only_never_shows_some_rooms_free():
+    """20 Dec 2026: with rooms not let separately, a day with one room taken is booked, not "Some rooms free"."""
+    from types import SimpleNamespace
+    from app.services import inventory
+    d = date(2027, 2, 9)
+    rooms = [SimpleNamespace(id=i) for i in (1, 2, 3)]
+    taken = [{"room_id": 1, "start_date": d, "end_date": d + timedelta(days=1), "kind": "BOOKING", "status": "CONFIRMED"}]
+    assert inventory.day_status(d, rooms, taken, rooms_separately=True) == "PARTLY"
+    assert inventory.day_status(d, rooms, taken, rooms_separately=False) == "BOOKED"
+    assert inventory.day_status(d + timedelta(days=1), rooms, taken, rooms_separately=False) == "FREE"

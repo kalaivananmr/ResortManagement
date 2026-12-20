@@ -39,7 +39,8 @@ def test_discount_text_is_a_percentage_with_the_sign_and_an_amount_without():
     assert parse_discount("1000") == (None, D("1000.00"))
     assert parse_discount("₹1,500") == (None, D("1500.00"))
     assert parse_discount("") == (None, None)
-    for bad in ("abc", "0", "-5", "150%"):
+    assert parse_discount("150%") == (D("150.00"), None)   # the limit is the configuration's, checked with the price
+    for bad in ("abc", "0", "-5"):
         with pytest.raises(Exception):
             parse_discount(bad)
 
@@ -65,6 +66,34 @@ def test_flat_discount_is_capped_like_a_percentage(client, h, R):
     r = client.post("/api/staff/quotes", json={**fresh(R), "manual_discount": "900000", "manual_discount_reason": "x"},
                     headers=h["reservations1"])
     assert r.status_code in (409, 422) and "at most 10%" in r.text
+
+
+def test_percentage_above_the_configured_maximum_names_the_maximum(client, h, R):
+    """20 Dec 2026: the maximum comes from Resort configuration (10% in the test seed), not a fixed 100."""
+    for raw in ("15%", "150%"):
+        r = client.post("/api/staff/quotes", json={**fresh(R), "manual_discount": raw, "manual_discount_reason": "x"},
+                        headers=h["reservations1"])
+        assert r.status_code in (409, 422) and "at most 10%" in r.text, r.text
+        assert "less than or equal to 100" not in r.text
+
+
+def test_old_discount_field_takes_a_percentage_or_an_amount(client, h, R):
+    """20 Dec 2026: a page kept from before 1.11.0 sends manual_discount_percent; 1000 there is no longer refused
+    with "Input should be less than or equal to 100": a number above 100 is a flat amount, "5%" or 5 a percentage."""
+    stay = fresh(R)
+    flat = client.post("/api/staff/quotes", json={**stay, "manual_discount_percent": 300, "manual_discount_reason": "Old"},
+                       headers=h["reservations1"])
+    assert flat.status_code == 200, flat.text
+    assert amt(flat.json()["discount_total"]) == D("300")
+    for v in (5, "5", "5%"):
+        pct = client.post("/api/staff/quotes", json={**stay, "manual_discount_percent": v, "manual_discount_reason": "Old"},
+                          headers=h["reservations1"])
+        assert pct.status_code == 200, pct.text
+        assert "Manual discount 5%" in pct.json()["discount"]["name"]
+    big = client.post("/api/staff/quotes", json={**stay, "manual_discount_percent": 1000, "manual_discount_reason": "Old"},
+                      headers=h["reservations1"])
+    assert "less than or equal to 100" not in big.text
+    assert big.status_code == 200 or "at most 10%" in big.text, big.text
 
 
 def test_flat_discount_is_kept_on_the_booking(client, h, R):

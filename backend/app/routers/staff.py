@@ -53,7 +53,8 @@ def overview(db: Session = Depends(get_db), user: CurrentUser = Depends(require_
                           "check_in_time": cfg.check_in_time, "check_out_time": cfg.check_out_time,
                           "advance_amount": cfg.advance_amount, "advance_type": cfg.advance_type,
                           "rooms_bookable_separately": cfg.rooms_bookable_separately, "hold_duration_minutes": cfg.hold_duration_minutes,
-                          "rounding_rule": cfg.rounding_rule},
+                          "rounding_rule": cfg.rounding_rule,
+                          "manual_discount_max_percent": cfg.manual_discount_max_percent},
         "rooms": [{"id": r.id, "name": r.room_name, "max_guests": r.max_guests,
                    "standard_guest_count": r.standard_guest_count,
                    "tonight": cal["rooms"][r.id]["status"]} for r in rooms],
@@ -88,8 +89,7 @@ def parse_discount(raw: str | None) -> tuple[Decimal | None, Decimal | None]:
     if not v.is_finite() or v <= 0:
         raise HTTPException(422, "The discount must be more than 0")
     if is_pct:
-        if v > 100:
-            raise HTTPException(422, "A percentage discount can be at most 100%")
+        # 20 Dec 2026: the upper limit is the administrator's maximum (Resort configuration), checked with the price
         return v.quantize(Decimal("0.01")), None
     return None, v.quantize(Decimal("0.01"))
 
@@ -98,13 +98,22 @@ class StaffStayIn(StayIn):
     """A staff quote may include a manual discount (D-34), up to the administrator's maximum.
     18 Dec 2026: `manual_discount` is the text staff type: "10%" = a percentage, "1000" = a flat amount."""
     manual_discount: str | None = Field(default=None, max_length=20)
-    manual_discount_percent: Decimal | None = Field(default=None, gt=0, le=100)
+    # 20 Dec 2026: the field of the screens before 1.11.0 ("Discount %"), still sent by a page the browser kept
+    # from before an update. No fixed 100 limit here: "10%" or a number up to 100 is a percentage, a larger number is
+    # a flat amount in rupees; the limit is the administrator's maximum, checked with the price.
+    manual_discount_percent: str | Decimal | None = Field(default=None, union_mode="left_to_right")
     manual_discount_reason: str | None = Field(default=None, max_length=300)
 
     def discount_values(self) -> tuple[Decimal | None, Decimal | None]:
         if self.manual_discount and self.manual_discount.strip():
             return parse_discount(self.manual_discount)
-        return self.manual_discount_percent, None
+        old = str(self.manual_discount_percent if self.manual_discount_percent is not None else "").strip()
+        if not old:
+            return None, None
+        pct, flat = parse_discount(old)
+        if flat is not None and flat <= 100:          # the old box was a percentage box
+            return flat, None
+        return pct, flat
 
     def to_request(self):
         req = super().to_request()

@@ -70,15 +70,17 @@ def _label(b: dict) -> str:
 RANK = {"BOOKED": 3, "HELD": 2, "BLOCKED": 1}
 
 
-def day_status(d: date, rooms, taken: list[dict]) -> str:
+def day_status(d: date, rooms, taken: list[dict], rooms_separately: bool = True) -> str:
     """13 Dec 2026: one status for the day, as the booking calendars colour it (no references, so guests may see
     it): FREE (everything free), PARTLY (some rooms free), else the strongest of BOOKED, HELD (in progress: dates
-    held while the payment is awaited) and BLOCKED."""
+    held while the payment is awaited) and BLOCKED.
+    20 Dec 2026: when rooms are not let separately (whole villa only) a day with any room taken cannot be booked,
+    so it is never PARTLY ("Some rooms free"): it shows as booked, in progress or blocked."""
     hits = [b for b in taken if b["start_date"] <= d < b["end_date"]]
     busy_rooms = {b["room_id"] for b in hits}
     if not busy_rooms:
         return "FREE"
-    if any(r.id not in busy_rooms for r in rooms):
+    if rooms_separately and any(r.id not in busy_rooms for r in rooms):
         return "PARTLY"
     return max((_label(b) for b in hits), key=lambda s: RANK[s])
 
@@ -95,6 +97,15 @@ def unavailable_dates(db: Session, resort: Resort, start: date, end: date) -> li
     return out
 
 
+def rooms_let_separately(db: Session, resort_id: int, on: date) -> bool:
+    """The configuration's room split (CR-6); off (whole villa only) when no configuration covers the date."""
+    from app.services.config_service import effective_config
+    try:
+        return bool(effective_config(db, resort_id, on).rooms_bookable_separately)
+    except HTTPException:
+        return False
+
+
 def calendar(db: Session, resort: Resort, start: date, days: int, detail: bool) -> dict:
     """Per-room status for each night. Public view shows only FREE / UNAVAILABLE per room (A5.2:
     availability is informational until a hold is created); each day also has its day_status (no references)."""
@@ -102,6 +113,7 @@ def calendar(db: Session, resort: Resort, start: date, days: int, detail: bool) 
     end = start + timedelta(days=days)
     rooms = active_rooms(db, resort.id)
     taken = busy(db, resort.id, start, end)
+    separately = rooms_let_separately(db, resort.id, start)
     out = []
     for i in range(days):
         d = start + timedelta(days=i)
@@ -118,7 +130,7 @@ def calendar(db: Session, resort: Resort, start: date, days: int, detail: bool) 
                 cell[r.id] = {"status": "UNAVAILABLE"}
         out.append({"date": d, "rooms": cell,
                     "whole_resort_free": all(c["status"] == "FREE" for c in cell.values()),
-                    "day_status": day_status(d, rooms, taken)})
+                    "day_status": day_status(d, rooms, taken, separately)})
     return {"start": start, "days": days,
             "rooms": [{"id": r.id, "code": r.room_code, "name": r.room_name, "max_guests": r.max_guests}
                       for r in rooms],
