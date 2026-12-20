@@ -650,7 +650,11 @@ def record_dispute(db: Session, resort: Resort, d: dict) -> str:
 # ---------------------------------------------------------------- offline balance (D-26)
 
 def record_offline(db: Session, resort: Resort, booking: Booking, amount: Decimal, method: str, reference: str | None,
-                   actor: int, *, proof_id: int | None = None) -> Payment:
+                   actor: int, *, proof_id: int | None = None, confirm_now: bool = False,
+                   kind: str | None = None) -> Payment:
+    """confirm_now (20 Dec 2026, staff entering money received for a held booking, e.g. a booking site or agent that
+    gives no payment link): the booking is confirmed at once and the payment counts as paid on the booking; a second
+    person still checks it on Offline payments, and it counts in Accounts after that check (verified_at)."""
     cfg = effective_config(db, resort.id)
     allowed = {"UPI": {"UPI"}, "CASH": {"CASH"}, "UPI_CASH": {"UPI", "CASH"}}.get(cfg.offline_balance_methods or "", set())
     if not allowed:
@@ -671,6 +675,20 @@ def record_offline(db: Session, resort: Resort, booking: Booking, amount: Decima
         if db.scalar(select(Payment).where(Payment.booking_id == booking.id, Payment.status == "PENDING",
                                            Payment.is_offline.is_(True))):
             raise HTTPException(409, "A payment for this booking is already waiting for verification")
+        if confirm_now and kind in ("ADVANCE", "FULL"):
+            # the amount received is entered by staff: the full amount, or an advance of any amount below the total
+            # (it becomes the booking's advance, the non-refundable part)
+            if kind == "FULL" and money(amount) != money(booking.total_amount):
+                raise HTTPException(422, f"The full amount is {fmt_inr(booking.total_amount)}")
+            if kind == "ADVANCE":
+                if money(amount) >= money(booking.total_amount):
+                    raise HTTPException(422, f"An advance must be less than the total {fmt_inr(booking.total_amount)}; "
+                                             f"choose Full for the whole amount")
+                if money(amount) != money(booking.non_refundable_amount or 0):
+                    write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="bookings",
+                                entity_id=booking.booking_reference, action="ADVANCE_CHANGED",
+                                before={"advance": str(booking.non_refundable_amount)}, after={"advance": str(money(amount))})
+                    booking.non_refundable_amount = money(amount)
         allowed_amounts = {money(booking.non_refundable_amount or 0), money(booking.total_amount)}
         if money(amount) not in allowed_amounts:
             raise HTTPException(422, f"A held booking pays the advance ({fmt_inr(booking.non_refundable_amount)}) or "
@@ -687,15 +705,27 @@ def record_offline(db: Session, resort: Resort, booking: Booking, amount: Decima
     if method == "UPI" and not reference and not proof_id:     # a payment screenshot may stand in for it
         raise HTTPException(422, "Enter the UPI transaction reference")
     kind = ("FULL" if money(amount) == money(booking.total_amount) else "ADVANCE") if held else "BALANCE"
+    confirm = confirm_now and held
     pay = Payment(booking_id=booking.id, payment_kind=kind, provider="offline", idempotency_key=_key("off"),
-                  amount=money(amount), currency="INR", status="PENDING", is_offline=True, method=method,
-                  offline_reference=reference, recorded_by_user_id=actor, created_at=now(), updated_at=now())
+                  amount=money(amount), currency="INR", status="SUCCESS" if confirm else "PENDING", is_offline=True,
+                  method=method, offline_reference=reference, recorded_by_user_id=actor, created_at=now(),
+                  updated_at=now())
     db.add(pay)
     db.flush()
     write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payments", entity_id=pay.id,
                 action="OFFLINE_RECORDED", before=None,
                 after={"booking": booking.booking_reference, "amount": pay.amount, "method": method,
-                       "reference": reference, "screenshot": proof_id})
+                       "reference": reference, "screenshot": proof_id, "booking_confirmed": confirm})
+    if confirm:
+        alloc = db.scalar(select(InventoryAllocation).where(InventoryAllocation.id == booking.inventory_allocation_id)
+                          .with_for_update().execution_options(populate_existing=True))
+        _confirm(db, resort, booking, alloc, pay, f"{method} {fmt_inr(pay.amount)} received, entered by staff "
+                 f"(to be checked by a second person)", actor)
+        recompute(db, booking, "STAFF", f"offline:{pay.id}", actor)
+        _notify(db, booking, "PAYMENT_RECEIVED",
+                f"{resort.name}: we received {fmt_inr(pay.amount)} ({pay.method}) for booking "
+                f"{booking.booking_reference}. Receipt RCPT/{pay.id:06d}. Amount still due: {fmt_inr(booking.amount_due)}.",
+                f"Receipt for booking {booking.booking_reference}", f"PAYMENT:{pay.id}")
     if proof_id:
         db.execute(text("UPDATE resort_app.payment_proofs SET payment_id = :p WHERE id = :i"), {"p": pay.id, "i": proof_id})
     if method == "UPI":     # 12 Dec 2026: "payment received? Yes / No" to the resort's WhatsApp number
@@ -705,12 +735,26 @@ def record_offline(db: Session, resort: Resort, booking: Booking, amount: Decima
 
 
 def verify_offline(db: Session, resort: Resort, pay: Payment, actor: int, approve: bool, note: str | None) -> Payment:
-    if not pay.is_offline or pay.status != "PENDING":
+    desk = pay.is_offline and pay.status == "SUCCESS" and pay.verified_at is None   # counted at once, check pending
+    if not pay.is_offline or (pay.status != "PENDING" and not desk):
         raise HTTPException(409, "This is not an offline payment waiting for verification")
     if pay.recorded_by_user_id == actor:
         raise HTTPException(409, "A second person must verify an offline payment (four-eyes rule)")   # DB-029
     booking = db.scalar(select(Booking).where(Booking.id == pay.booking_id).with_for_update().execution_options(populate_existing=True))
     pay.verified_by_user_id, pay.updated_at = actor, now()
+    if desk:
+        # 20 Dec 2026: the booking was confirmed when staff entered the money; this is the second person's check
+        if approve:
+            pay.verified_at = now()
+        else:
+            pay.status, pay.failure_reason = "FAILED", (note or "Money not found at the check")[:200]
+            recompute(db, booking, "STAFF", f"offline:{pay.id}", actor)
+        write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="payments", entity_id=pay.id,
+                    action="OFFLINE_VERIFIED" if approve else "OFFLINE_REJECTED",
+                    before={"status": "SUCCESS", "checked": False},
+                    after={"status": pay.status, "checked": True, "note": note,
+                           "booking": booking.booking_reference, "booking_status": booking.status})
+        return pay
     if approve and booking.status == "PENDING_PAYMENT":     # D-39 walk-in, or a held booking paid to the UPI ID
         alloc = db.scalar(select(InventoryAllocation).where(InventoryAllocation.id == booking.inventory_allocation_id)
                           .with_for_update().execution_options(populate_existing=True))

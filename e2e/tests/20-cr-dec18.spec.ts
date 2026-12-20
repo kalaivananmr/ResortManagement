@@ -34,6 +34,9 @@ test('E2E-CR18-01 discount, advance, mode of booking and deposit on New booking;
   await page.getByTestId('g-mobile').fill(`98765${String(Date.now()).slice(-5)}`)   // one hold per guest: a new number
   await page.getByTestId('g-source').selectOption({ label: 'Booking.com' })
   await expect(page.getByTestId('walkin-note')).toContainText('Booking.com: no payment link')
+  // 1.11.2: "payment already received" is ticked for a source without a link; this test only holds the dates
+  await expect(page.getByTestId('paid-now')).toBeChecked()
+  await page.getByTestId('paid-now').uncheck()
   await page.getByTestId('dep-take').check()
   await page.getByTestId('dep-amount').fill('2500')
   await page.getByTestId('terms-read').check()

@@ -161,7 +161,7 @@ export function PaymentLinks() {
   )
 }
 
-type Offline = { id: number; booking_reference: string; amount: number; method: string; offline_reference: string | null; recorded_by: string; recorded_by_user_id: number; created_at: string
+type Offline = { id: number; booking_reference: string; amount: number; method: string; offline_reference: string | null; recorded_by: string; recorded_by_user_id: number; created_at: string; status?: string
   package_code: string | null; proof_id: number | null; proof_amount: number | null }
 
 /** 12 Dec 2026: the payment screenshot the guest sent on WhatsApp (needs the signed-in user, so fetched as a blob). */
@@ -186,25 +186,26 @@ export function OfflineQueue() {
   const decide = async (id: number, approve: boolean) => {
     try {
       await send('POST', `/api/staff/offline-payments/${id}/verify`, { approve })
-      setMsg({ ok: true, text: approve ? `Payment #${id} verified.` : `Payment #${id} rejected.` })
+      setMsg({ ok: true, text: approve ? `Payment #${id} verified.` : `Payment #${id} rejected: the amount is due again on the booking.` })
       reload()
     } catch (e) {
       setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` })
     }
   }
   return (
-    <Page title="Offline payments to verify" subtitle="Paid straight to the resort by UPI or cash: balances (D-26), walk-ins and held bookings, including the payment screenshots and UPI references guests send on WhatsApp (recorded by the WhatsApp assistant). Check each one in the bank account; verify it here, or answer Yes on the resort's payment check WhatsApp number. A second person must verify before it counts.">
+    <Page title="Offline payments to verify" subtitle="Paid straight to the resort by UPI or cash: balances (D-26), walk-ins and held bookings, including the payment screenshots and UPI references guests send on WhatsApp (recorded by the WhatsApp assistant). Check each one in the bank account; verify it here, or answer Yes on the resort's payment check WhatsApp number. A second person must verify before it counts. Payments marked “Booking confirmed” were entered by staff and the booking is already confirmed: check the money arrived.">
       {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="offline-message">{msg.text}</div>}
       {error && <ErrorPanel error={error} />}
       <div className="panel">
         <table data-testid="offline-table">
           <thead><tr><th>#</th><th>Booking</th><th>Method</th><th>Reference</th><th>Screenshot</th><th className="num">Amount</th><th>Recorded by</th><th /></tr></thead>
           <tbody>{data?.map((p) => (
-            <tr key={p.id}><td>{p.id}</td><td><Link to={`/bookings/${p.booking_reference}`}>{p.booking_reference}</Link></td><td>{p.method}{p.package_code === 'CORPORATE' ? <><br /><small>Corporate</small></> : null}</td><td className="mono">{p.offline_reference ?? '—'}</td>
+            <tr key={p.id}><td>{p.id}</td><td><Link to={`/bookings/${p.booking_reference}`}>{p.booking_reference}</Link></td><td>{p.method}{p.package_code === 'CORPORATE' ? <><br /><small>Corporate</small></> : null}
+              {p.status === 'SUCCESS' && <><br /><small className="badge ok" data-testid={`desk-confirmed-${p.id}`} title="Recorded by staff while booking or on the booking page; the booking is already confirmed">Booking confirmed: check the money</small></>}</td><td className="mono">{p.offline_reference ?? '—'}</td>
               <td>{p.proof_id ? <ProofThumb id={p.proof_id} /> : '—'}</td>
               <td className="num">{inr(p.amount)}{p.proof_amount != null && Number(p.proof_amount) !== Number(p.amount) && <><br /><small className="bad" data-testid={`proof-amount-${p.id}`}>Screenshot shows {inr(p.proof_amount)}</small></>}</td><td>{p.recorded_by}<br /><small>{fmtDateTime(p.created_at)}</small></td>
-              <td className="row"><button data-testid={`verify-${p.id}`} onClick={() => decide(p.id, true)} title={p.recorded_by_user_id === me.user_id ? 'You recorded this payment' : ''}>Verify</button>
-                <button className="secondary" onClick={() => decide(p.id, false)}>Reject</button></td></tr>
+              <td className="row"><button data-testid={`verify-${p.id}`} onClick={() => decide(p.id, true)} title={p.recorded_by_user_id === me.user_id ? 'You recorded this payment' : ''}>{p.status === 'SUCCESS' ? 'Received' : 'Verify'}</button>
+                <button className="secondary" data-testid={`reject-${p.id}`} onClick={() => decide(p.id, false)}>{p.status === 'SUCCESS' ? 'Not received' : 'Reject'}</button></td></tr>
           ))}</tbody>
         </table>
         {data?.length === 0 && <p className="subtitle">Nothing waiting.</p>}

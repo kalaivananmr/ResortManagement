@@ -2,6 +2,14 @@
 
 **Start with `Lakshmi_Resort_Deployment_Guide_v1.2.docx` in this folder.** It is written for the person at the resort and covers everything step by step. This page is a short summary for a technician.
 
+## Release 1.11.2 (20 December 2026)
+Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. No database change.
+
+* **Booking bill shows the discount clearly.** On the booking page (Bookings & holds) each line now shows its amount before the discount, then the discount row, then the subtotal after it, so the bill adds up (for example ₹11,000 − ₹300 = ₹10,700). A flat discount reads "manual ₹300" (it read as a percentage before). The bill shared on WhatsApp has a "Discount" line too. The amounts charged were always right; only the display changed.
+* **Payment received while booking confirms the booking.** On New booking, **Payment received** > "Payment already received" is ticked by itself for a source without a payment link (ECR Villa, Booking.com, Airbnb, Walk-in) and can be ticked for any booking when no link can be sent. Choose Advance (type the amount received) or Full, and Cash or UPI (UPI needs the transaction reference); **Confirm booking with the payment received** confirms the booking at once and sends no payment link.
+* **Held booking: record the amount received.** On the booking page of a held booking, choose Advance (any amount below the total; it becomes the booking's advance, the non-refundable part) or Full, Cash or UPI, then **Record … received and confirm**. The booking is confirmed at once.
+* **Second-person check kept.** These payments are listed on **Offline payments** as "Booking confirmed: check the money". **Received** counts the payment in Accounts (until then it is under "not counted yet"); **Not received** marks the payment failed and the amount is due again, while the booking stays confirmed. The person who entered a payment cannot check it. For UPI the resort's payment check WhatsApp number can also answer Yes or No.
+
 ## Release 1.11.1 (20 December 2026)
 Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. No database change.
 

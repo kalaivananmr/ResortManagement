@@ -214,7 +214,8 @@ def not_counted(db: Session, resort: Resort, start: date, end: date) -> dict:
     r = db.execute(text(f"""
         SELECT count(*), COALESCE(sum(p.amount), 0) FROM resort_app.payments p
           JOIN resort_app.bookings b ON b.id = p.booking_id
-         WHERE b.resort_id = :r AND (p.status::text = 'NEEDS_REVIEW' OR (p.is_offline AND p.status::text = 'PENDING'))
+         WHERE b.resort_id = :r AND (p.status::text = 'NEEDS_REVIEW' OR (p.is_offline AND p.status::text = 'PENDING')
+                OR (p.is_offline AND p.status::text = 'SUCCESS' AND p.verified_at IS NULL))
            AND {_local('p.created_at')} >= :s AND {_local('p.created_at')} < :e"""),
         {"r": resort.id, "tz": resort.timezone, "s": start, "e": end}).one()
     return {"count": r[0], "amount": money(r[1])}
@@ -382,7 +383,8 @@ def desk_entries(db: Session, resort: Resort, month: str, user_id: int) -> dict:
         d["can_void"] = d["voided_at"] is None and d["created_at"].astimezone(ZoneInfo(tz)).date() == today(resort)
         expenses.append(d)
     received = [dict(r._mapping) for r in db.execute(text(
-        f"SELECT p.id, b.booking_reference AS reference, c.full_name AS guest, p.method, p.amount, p.status, "
+        f"SELECT p.id, b.booking_reference AS reference, c.full_name AS guest, p.method, p.amount, "
+        f"(CASE WHEN p.status::text = 'SUCCESS' AND p.verified_at IS NULL THEN 'PENDING' ELSE p.status::text END) AS status, "
         f"p.offline_reference AS transaction_ref, p.created_at FROM resort_app.payments p "
         f"JOIN resort_app.bookings b ON b.id = p.booking_id LEFT JOIN resort_app.customers c ON c.id = b.customer_id "
         f"WHERE b.resort_id = :r AND p.is_offline AND p.recorded_by_user_id = :u "

@@ -36,7 +36,12 @@ export default function NewBooking() {
   }, [sources, enqChannel, sourceId])
   const source = sources.find((x) => x.id === sourceId) ?? null
   const channel = source ? source.channel : guest.channel
-  const sendsLink = channel !== 'WALK_IN' && (source ? source.sends_payment_link : true)
+  const linkSource = channel !== 'WALK_IN' && (source ? source.sends_payment_link : true)
+  // 20 Dec 2026: money received while booking (a booking site, an agent, cash or UPI at the desk): entered here, the
+  // booking is confirmed at once and a second person checks the payment later. Default on for sources without a link.
+  const [paid, setPaid] = useState({ now: false, method: 'CASH', reference: '' })
+  useEffect(() => { setPaid((p) => ({ ...p, now: !linkSource })) }, [linkSource])
+  const sendsLink = linkSource && !paid.now
   // 18 Dec 2026: the advance is editable (default: the resort's advance setting).
   const [advance, setAdvance] = useState('')
   const [deposit, setDeposit] = useState({ take: false, amount: '', method: 'CASH', reference: '' })
@@ -93,7 +98,7 @@ export default function NewBooking() {
       {shared && <div className="banner ok" data-testid="wa-shared">{sharedText(shared)}</div>}
       {held && (
         <div className="banner ok" data-testid="staff-hold-ok">
-          Held as <Link to={`/bookings/${held.reference}`}><strong data-testid="staff-hold-ref">{held.reference}</strong></Link> — total {inr(held.price.total)}, status {held.status}.
+          {held.status === 'CONFIRMED' ? 'Booking confirmed as' : 'Held as'} <Link to={`/bookings/${held.reference}`}><strong data-testid="staff-hold-ref">{held.reference}</strong></Link> — total {inr(held.price.total)}, status {held.status}.
           {held.payment_detail.links[0] && <> Payment link for {inr(held.payment_detail.links[0].amount)} sent; the dates are held until {new Date(held.payment_detail.links[0].expires_at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', timeStyle: 'short' })}. <a data-testid="staff-link-url" href={held.payment_detail.links[0].url} target="_blank" rel="noreferrer">Open link</a></>}
         </div>
       )}
@@ -152,7 +157,19 @@ export default function NewBooking() {
             <label className="row"><input type="radio" name="opt" data-testid="link-full" checked={link.payment_option === 'FULL'} onChange={() => setLink({ ...link, payment_option: 'FULL' })} /> Full {quote && inr(quote.payment_options.FULL.pay_now)}</label>
           </div>
           <small className="subtitle">The advance is the resort's setting ({quote && inr(quote.payment_options.ADVANCE.pay_now)}); change it for this booking if agreed with the guest. It is the non-refundable part.</small>
-          {!sendsLink ? <p className="banner info" data-testid="walkin-note">{channel === 'WALK_IN' ? 'Walk-in (D-39)' : source?.source_name}: no payment link. After holding the dates, record the cash or UPI payment on the booking; a second person verifies it and the booking is confirmed.</p> : <>
+          <h3>Payment received</h3>
+          <div className="row" data-testid="paid-now-box">
+            <label className="row"><input type="checkbox" data-testid="paid-now" checked={paid.now} onChange={(e) => setPaid({ ...paid, now: e.target.checked })} />
+              {' '}Payment already received ({link.payment_option === 'FULL' ? `full ${quote ? inr(quote.payment_options.FULL.pay_now) : ''}` : `advance ${advance ? inr(Number(advance)) : '…'}`})</label>
+            {paid.now && <>
+              <label className="row"><input type="radio" name="paidm" data-testid="paid-cash" checked={paid.method === 'CASH'} onChange={() => setPaid({ ...paid, method: 'CASH' })} /> Cash</label>
+              <label className="row"><input type="radio" name="paidm" data-testid="paid-upi" checked={paid.method === 'UPI'} onChange={() => setPaid({ ...paid, method: 'UPI' })} /> UPI</label>
+              {paid.method === 'UPI' && <input data-testid="paid-ref" placeholder="UPI transaction ref" value={paid.reference} onChange={(e) => setPaid({ ...paid, reference: e.target.value })} />}
+            </>}
+          </div>
+          {paid.now ? <p className="banner info" data-testid="walkin-note">{linkSource ? 'No payment link will be sent.' : `${channel === 'WALK_IN' ? 'Walk-in' : source?.source_name}: no payment link.`} The booking is confirmed as soon as you save it with the amount received; a second person checks the payment later on Offline payments.</p>
+            : !sendsLink ? <p className="banner info" data-testid="walkin-note">{channel === 'WALK_IN' ? 'Walk-in (D-39)' : source?.source_name}: no payment link. The dates are only held: record the amount received on the booking page to confirm it.</p> : null}
+          {sendsLink && <>
           <h3>Payment link (A6.5)</h3>
           <div className="row">
             <label className="row"><input type="checkbox" data-testid="link-whatsapp" checked={link.send_whatsapp} onChange={(e) => setLink({ ...link, send_whatsapp: e.target.checked })} /> WhatsApp</label>
@@ -174,14 +191,15 @@ export default function NewBooking() {
             <input type="checkbox" data-testid="terms-read" checked={read} onChange={(e) => setRead(e.target.checked)} />
             I have read the {stay.package === 'CORPORATE' ? 'corporate package terms' : 'terms'} and house rules to the guest and the guest accepted them.
           </label>
-          <button data-testid="staff-hold" disabled={!read || !!held}
+          <button data-testid="staff-hold" disabled={!read || !!held || (paid.now && paid.method === 'UPI' && !paid.reference.trim())}
             onClick={() => {
               const hold = async () => {
                 const h = await api<Held>('/api/staff/bookings', {
                   method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
                   body: JSON.stringify({ ...stay, ...discBody(), ...guest, ...link, channel, booking_source_id: source?.id ?? null, email: guest.email || null, terms_read_to_guest: read, enquiry_id: enquiryId ? Number(enquiryId) : null,
                     advance_amount: link.payment_option === 'ADVANCE' && advance ? advance : null,
-                    deposit: deposit.take ? { amount: deposit.amount, method: deposit.method, reference: deposit.reference || null } : null }),
+                    deposit: deposit.take ? { amount: deposit.amount, method: deposit.method, reference: deposit.reference || null } : null,
+                    payment_received: paid.now ? { method: paid.method, reference: paid.reference || null } : null }),
                 })
                 setHeld(h)
                 return h
@@ -197,7 +215,7 @@ export default function NewBooking() {
                 }))
               })
             }}>
-            {!sendsLink ? 'Hold dates (payment recorded by staff)' : link.send_whatsapp ? 'Hold dates and share link on WhatsApp' : 'Hold dates and send payment link'}
+            {paid.now ? 'Confirm booking with the payment received' : !sendsLink ? 'Hold dates (payment recorded by staff)' : link.send_whatsapp ? 'Hold dates and share link on WhatsApp' : 'Hold dates and send payment link'}
           </button>
         </div>
       )}

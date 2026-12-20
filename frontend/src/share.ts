@@ -17,7 +17,7 @@ export function openWhatsApp(mobile: string | null | undefined, text: string) {
 }
 
 export type BillLine = { service_date: string; description: string; line_type?: string; quantity: number | string
-  line_total: number | string; tax_amount: number | string }
+  line_total: number | string; tax_amount: number | string; discount_amount?: number | string | null }
 
 /** The running bill of a stay (or only its food), as a WhatsApp message. */
 export function billText(o: { property: string; reference: string; guest: string; checkIn: string; checkOut: string
@@ -29,9 +29,12 @@ export function billText(o: { property: string; reference: string; guest: string
     `Booking ${o.reference}, ${o.guest}`,
     `Stay ${fmtDate(o.checkIn)} to ${fmtDate(o.checkOut)}`,
     '',
-    ...lines.map((l) => `${fmtDate(l.service_date)} ${l.description}${Number(l.quantity) > 1 ? ` x${Number(l.quantity)}` : ''}: ${inr(l.line_total)}`),
+    // 20 Dec 2026: each line before the discount, then the discount, so the total adds up
+    ...lines.map((l) => `${fmtDate(l.service_date)} ${l.description}${Number(l.quantity) > 1 ? ` x${Number(l.quantity)}` : ''}: ${inr(Number(l.line_total) + Number(l.discount_amount ?? 0))}`),
     '',
   ]
+  const disc = lines.reduce((a, l) => a + Number(l.discount_amount ?? 0), 0)
+  if (disc) out.push(`Discount: -${inr(disc)}`)
   if (o.foodOnly) {
     const tax = sum('tax_amount')
     if (tax) out.push(`Tax: ${inr(tax)}`)

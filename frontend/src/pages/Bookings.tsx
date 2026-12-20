@@ -93,6 +93,15 @@ type Detail = {
 }
 
 /** 10 Dec 2026: send the guest the bill (or only the food bill) on WhatsApp, ready to send from the desk's phone. */
+type DiscountInfo = { manual_discount_percent?: number | string | null; manual_discount_flat?: number | string | null; manual_discount_reason?: string | null }
+/** 20 Dec 2026: "manual ₹300" for a flat discount, "manual 10%" for a percentage */
+function discountNote(p: DiscountInfo): string {
+  const why = p.manual_discount_reason ? `: ${p.manual_discount_reason}` : ''
+  if (Number(p.manual_discount_flat)) return ` (manual ${inr(Number(p.manual_discount_flat))}${why})`
+  if (Number(p.manual_discount_percent)) return ` (manual ${Number(p.manual_discount_percent)}%${why})`
+  return ''
+}
+
 function ShareBill({ data, reload }: { data: Detail; reload: () => void }) {
   const brand = useBranding()
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -149,10 +158,12 @@ export function BookingDetail() {
           <thead><tr><th>Night</th><th>Item</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Amount</th><th className="num">Tax</th></tr></thead>
           <tbody>{p.lines.map((l, i) => (
             <tr key={i}><td>{fmtDate(l.service_date)}</td><td>{l.description}</td><td className="num">{l.quantity}</td>
-              <td className="num">{inr(l.unit_amount)}</td><td className="num">{inr(l.line_total)}</td><td className="num">{inr(l.tax_amount)}</td></tr>
+              <td className="num">{inr(l.unit_amount)}</td>
+              {/* 20 Dec 2026: the amount before the discount; the discount row below takes it off (the subtotal is after it) */}
+              <td className="num">{inr(Number(l.line_total) + Number((l as unknown as { discount_amount?: number }).discount_amount ?? 0))}</td><td className="num">{inr(l.tax_amount)}</td></tr>
           ))}</tbody>
           <tfoot>
-            {Number((p as unknown as { discount?: number }).discount) > 0 && <tr data-testid="detail-discount"><td colSpan={4}>Discount {(p as unknown as { discount_code?: string }).discount_code ?? ''}{(p as unknown as { manual_discount_percent?: number }).manual_discount_percent ? ` (manual ${Number((p as unknown as { manual_discount_percent?: number }).manual_discount_percent)}%: ${(p as unknown as { manual_discount_reason?: string }).manual_discount_reason})` : ''}, taken off the rent</td><td className="num">−{inr((p as unknown as { discount: number }).discount)}</td><td /></tr>}
+            {Number((p as unknown as { discount?: number }).discount) > 0 && <tr data-testid="detail-discount"><td colSpan={4}>Discount {(p as unknown as { discount_code?: string }).discount_code ?? ''}{discountNote(p as unknown as DiscountInfo)}</td><td className="num">−{inr((p as unknown as { discount: number }).discount)}</td><td /></tr>}
             <tr><td colSpan={4}>Subtotal</td><td className="num">{inr(p.subtotal)}</td><td /></tr>
             <tr><td colSpan={4}>Tax</td><td className="num">{inr(p.tax)}</td><td /></tr>
             <tr><td colSpan={4}>Rounding</td><td className="num">{inr(p.rounding_adjustment)}</td><td /></tr>

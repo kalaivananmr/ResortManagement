@@ -150,6 +150,12 @@ class DepositAtBookingIn(BaseModel):
     reference: str | None = Field(default=None, max_length=120)
 
 
+class PaymentReceivedIn(BaseModel):
+    """20 Dec 2026: how the money received while booking was paid; the amount is the advance or the full amount."""
+    method: str = Field(pattern="^(CASH|UPI)$")
+    reference: str | None = Field(default=None, max_length=120)
+
+
 class StaffHoldIn(StaffStayIn):
     full_name: str = Field(min_length=2, max_length=160)
     mobile: str = Field(min_length=8, max_length=20)
@@ -160,6 +166,9 @@ class StaffHoldIn(StaffStayIn):
     # 18 Dec 2026: the advance asked for this booking (default: the resort's advance setting); staff may change it.
     advance_amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     deposit: DepositAtBookingIn | None = None
+    # 20 Dec 2026: money received while booking (no payment link: a booking site, an agent, cash at the desk). With
+    # payment_option ADVANCE (advance_amount) or FULL; the booking is confirmed at once and checked later.
+    payment_received: "PaymentReceivedIn | None" = None
     terms_read_to_guest: bool = False
     # A6.5 / B8.12: phone and WhatsApp bookings are paid by a payment link.
     payment_option: str = Field(default="ADVANCE", pattern="^(ADVANCE|FULL)$")
@@ -185,7 +194,8 @@ def create_booking(body: StaffHoldIn, db: Session = Depends(get_db),
         if not source["is_active"]:
             raise HTTPException(422, f"The booking source {source['source_name']} is no longer in use")
         body.channel = source["channel"]
-    sends_link = body.channel != "WALK_IN" and (source is None or source["sends_payment_link"])
+    sends_link = (body.channel != "WALK_IN" and (source is None or source["sends_payment_link"])
+                  and body.payment_received is None)
     verified = body.channel == "WHATSAPP"
     cust = holds.find_or_create_customer(db, resort, mobile, body.full_name.strip(), body.email, verified)
     ctx = holds.HoldContext(channel=body.channel, accepted_by="STAFF_VERBAL", actor_user_id=user.user_id,
@@ -215,6 +225,13 @@ def create_booking(body: StaffHoldIn, db: Session = Depends(get_db),
     if body.whatsapp_opt_in:
         from app.services import messaging
         messaging.record_consent(db, cust.id, True, body.channel, user.user_id)
+    if body.payment_received:
+        pr = body.payment_received
+        amount = b.total_amount if body.payment_option == "FULL" else b.non_refundable_amount
+        if body.payment_option == "ADVANCE" and amount == b.total_amount:
+            body.payment_option = "FULL"
+        payments.record_offline(db, resort, b, amount, pr.method, pr.reference, user.user_id, confirm_now=True,
+                                kind=body.payment_option)
     b.customer_mobile_verified = cust.mobile_verified_at is not None
     # D-39: a walk-in guest pays at the desk (cash or UPI, verified by a second person); no payment link.
     if sends_link and not db.scalar(select(PaymentLink).where(PaymentLink.booking_id == b.id)):
@@ -398,15 +415,19 @@ class OfflineIn(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     method: str = Field(pattern="^(UPI|CASH)$")
     reference: str | None = Field(default=None, max_length=120)
+    # 20 Dec 2026: for a held booking, what the money is (an advance of the amount entered, or the full amount)
+    kind: str | None = Field(default=None, pattern="^(ADVANCE|FULL)$")
 
 
 @router.post("/bookings/{reference}/offline-payments", status_code=201)
 def record_offline(reference: str, body: OfflineIn, db: Session = Depends(get_db),
                    user: CurrentUser = Depends(require_permission("payment.record_offline"))):
-    """D-26 (decided): a balance paid at the resort by UPI or cash. Counts after verification."""
-    p = payments.record_offline(db, get_resort(db), _booking(db, reference), body.amount, body.method,
-                                body.reference, user.user_id)
-    return {"id": p.id, "status": p.status, "amount": p.amount, "method": p.method}
+    """D-26 (decided): a balance paid at the resort by UPI or cash. Counts after verification.
+    20 Dec 2026: money entered by staff for a held booking confirms the booking at once (checked later)."""
+    b = _booking(db, reference)
+    p = payments.record_offline(db, get_resort(db), b, body.amount, body.method, body.reference, user.user_id,
+                                confirm_now=True, kind=body.kind)
+    return {"id": p.id, "status": p.status, "amount": p.amount, "method": p.method, "booking_status": b.status}
 
 
 @router.get("/offline-payments")
@@ -415,12 +436,14 @@ def pending_offline(db: Session = Depends(get_db),
     from sqlalchemy import text as sa_text
     rows = db.execute(sa_text(
         "SELECT p.id, p.amount, p.method::text AS method, p.offline_reference, p.created_at, b.booking_reference, "
-        "u.display_name AS recorded_by, p.recorded_by_user_id, b.package_code, "
+        "u.display_name AS recorded_by, p.recorded_by_user_id, b.package_code, p.status::text AS status, "
+        "b.status::text AS booking_status, "
         "(SELECT max(f.id) FROM resort_app.payment_proofs f WHERE f.payment_id = p.id) AS proof_id, "
         "(SELECT f.read_amount FROM resort_app.payment_proofs f WHERE f.payment_id = p.id ORDER BY f.id DESC LIMIT 1) "
         "AS proof_amount FROM resort_app.payments p "
         "JOIN resort_app.bookings b ON b.id = p.booking_id LEFT JOIN resort_app.users u ON u.id = p.recorded_by_user_id "
-        "WHERE p.is_offline AND p.status = 'PENDING' ORDER BY p.id"))
+        "WHERE p.is_offline AND (p.status = 'PENDING' OR (p.status = 'SUCCESS' AND p.verified_at IS NULL)) "
+        "ORDER BY p.id"))
     return [dict(r._mapping) for r in rows]
 
 

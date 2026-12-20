@@ -387,29 +387,40 @@ export function SystemHealth() {
 // ---------------------------------------------------------------- staff: walk-in paid at the desk (D-39)
 
 export function WalkInPayment({ reference, advance, total, reload, walkIn = true }: { reference: string; advance: number; total: number; reload: () => void; walkIn?: boolean }) {
+  // 20 Dec 2026: staff enter the money received (advance of any amount below the total, or the full amount); the
+  // booking is confirmed at once, and a second person checks the payment later on Offline payments.
   const me = useMe()
   const [method, setMethod] = useState(walkIn ? 'CASH' : 'UPI')
   const [ref, setRef] = useState('')
+  const [kind, setKind] = useState<'ADVANCE' | 'FULL'>('ADVANCE')
+  const [amount, setAmount] = useState(String(advance || ''))
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   if (!can(me, 'payment.record_offline')) return null
-  const record = async (amount: number) => {
+  const value = kind === 'FULL' ? total : Number(amount)
+  const record = async () => {
     setMsg(null)
     try {
-      await send('POST', `/api/staff/bookings/${reference}/offline-payments`, { amount: String(amount), method, reference: ref || null })
-      setMsg({ ok: true, text: 'Recorded. A second person must verify it (Offline payments); the booking is confirmed then.' }); reload()
+      await send('POST', `/api/staff/bookings/${reference}/offline-payments`, { amount: String(value), method, reference: ref || null, kind })
+      setMsg({ ok: true, text: 'Booking confirmed. A second person checks this payment on Offline payments.' }); reload()
     } catch (e) { setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` }) }
   }
   return (
     <div className="panel" data-testid="walkin-pay">
-      <h2>{walkIn ? 'Walk-in: payment at the desk (D-39)' : 'Paid directly to the resort (UPI QR or cash)'}</h2>
-      {!walkIn && <p className="muted">The guest paid straight to the resort's UPI ID, so the app cannot see it. Enter the UPI reference the guest sent; a second person checks it in the bank or UPI app and verifies it on the Offline payments page, which confirms the booking.</p>}
+      <h2>{walkIn ? 'Payment received at the desk' : 'Payment received (no payment link)'}</h2>
+      <p className="muted">For money paid to the resort without a payment link: cash, the resort's UPI, or a booking site or agent. The booking is confirmed when you record it; a second person checks the payment later on Offline payments.</p>
       {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="walkin-message">{msg.text}</div>}
-      <div className="row">
-        <select data-testid="walkin-method" value={method} onChange={(e) => setMethod(e.target.value)}><option>CASH</option><option>UPI</option></select>
+      <div className="row" style={{ alignItems: 'center' }}>
+        <label><input type="radio" name={`rk-${reference}`} data-testid="walkin-kind-advance" checked={kind === 'ADVANCE'} onChange={() => setKind('ADVANCE')} /> Advance ₹</label>
+        <input data-testid="walkin-amount" type="number" min={1} style={{ width: 120 }} value={amount} placeholder={String(advance)} disabled={kind !== 'ADVANCE'}
+          onChange={(e) => setAmount(e.target.value)} />
+        <label><input type="radio" name={`rk-${reference}`} data-testid="walkin-kind-full" checked={kind === 'FULL'} onChange={() => setKind('FULL')} /> Full {inr(total)}</label>
+        <select data-testid="walkin-method" value={method} onChange={(e) => setMethod(e.target.value)}><option value="CASH">Cash</option><option value="UPI">UPI</option></select>
         {method === 'UPI' && <input data-testid="walkin-ref" placeholder="UPI transaction ref" value={ref} onChange={(e) => setRef(e.target.value)} />}
-        <button className="secondary" data-testid="walkin-advance" onClick={() => record(advance)}>Advance {inr(advance)} received</button>
-        <button data-testid="walkin-full" onClick={() => record(total)}>Full {inr(total)} received</button>
+        <button data-testid="walkin-record" disabled={!(value > 0) || (method === 'UPI' && !ref.trim())} onClick={record}>
+          Record {value > 0 ? inr(value) : ''} received and confirm
+        </button>
       </div>
+      {kind === 'ADVANCE' && Number(amount) !== advance && Number(amount) > 0 && <small data-testid="walkin-advance-note">The advance (non-refundable part) becomes {inr(Number(amount))}.</small>}
     </div>
   )
 }

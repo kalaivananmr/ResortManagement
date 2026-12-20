@@ -64,7 +64,8 @@ def _what(b: Booking) -> str:
 def notify(db: Session, resort: Resort, pay: Payment) -> int | None:
     """Send the "payment received?" message for a UPI payment waiting for verification."""
     to = check_mobile(resort)
-    if not to or not pay.is_offline or pay.method != "UPI" or pay.status != "PENDING":
+    to_check = pay.status == "PENDING" or (pay.status == "SUCCESS" and pay.verified_at is None)   # 20 Dec 2026
+    if not to or not pay.is_offline or pay.method != "UPI" or not to_check:
         return None
     b = db.get(Booking, pay.booking_id)
     cust = db.get(Customer, b.customer_id)
@@ -113,7 +114,7 @@ def answer(db: Session, resort: Resort, from_mobile: str, payload: str) -> str:
     if pay is None:
         return "This payment was not found."
     b = db.get(Booking, pay.booking_id)
-    if pay.status != "PENDING":
+    if pay.status != "PENDING" and not (pay.status == "SUCCESS" and pay.verified_at is None):
         state = {"SUCCESS": "verified (received)", "FAILED": "marked not received"}.get(pay.status, pay.status.lower())
         return f"The payment of {fmt_inr(pay.amount)} for booking {b.booking_reference} was already {state}."
     actor = approver_user_id(db, resort)
