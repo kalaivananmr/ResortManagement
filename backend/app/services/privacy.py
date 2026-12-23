@@ -49,7 +49,7 @@ def export(db: Session, customer_id: int) -> dict:
         "generated_at": now(), "customer": cust[0],
         "consents": one("SELECT consent_type, granted, channel::text, notice_version, recorded_at FROM "
                         "resort_app.customer_consents WHERE customer_id = :c ORDER BY id"),
-        "bookings": one("SELECT b.booking_reference, b.status::text, b.check_in, b.check_out, b.guest_count, "
+        "bookings": one("SELECT b.booking_reference, b.status::text, b.check_in, (CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END) AS check_out, b.guest_count, "
                         "b.total_amount, b.amount_paid, b.amount_refunded, b.booking_channel::text AS channel, b.created_at, "
                         "(SELECT json_agg(json_build_object('name', g.guest_name, 'type', g.guest_type, 'age', g.age_years, "
                         "'id_type', g.id_document_type)) FROM resort_app.booking_guests g WHERE g.booking_id = b.id) AS guests "
@@ -268,7 +268,7 @@ def run_retention(db: Session, resort: Resort, today: date | None = None, actor:
 
 
 def daily_retention(db: Session, resort: Resort) -> None:
-    """Hourly job: run once per day (one worker at a time: transaction-level advisory lock)."""
+    """No longer scheduled (CR-10, 8 Dec 2026: guest records are kept). Kept for a deliberate run only."""
     if not db.execute(text("SELECT pg_try_advisory_xact_lock(80038)")).scalar():
         return
     if not db.execute(text("SELECT 1 FROM resort_app.retention_runs WHERE resort_id = :r AND ran_at::date = current_date"),

@@ -21,6 +21,17 @@ def fresh(rooms: dict, nights: int = 1) -> dict:
             "whole_resort": False, "adults": 2, "child_ages": []}
 
 
+def fresh_whole(nights: int = 1) -> dict:
+    """Dates on which no other test books any room (all three slots of one date block), for whole-villa stays."""
+    n = next(_slots)
+    while n % 3:
+        n = next(_slots)
+    next(_slots), next(_slots)
+    start = night(0, 45) + timedelta(days=(n // 3) * 4)
+    return {"check_in": str(start), "check_out": str(start + timedelta(days=nights)), "room_ids": [],
+            "whole_resort": True, "adults": 2, "child_ages": []}
+
+
 def web_hold(client, stay: dict, token: str | None = None) -> tuple[dict, str]:
     token = token or guest_token(client)[0]
     r = client.post("/api/holds", json={**stay, "full_name": "Pay Guest", "email": "pay.guest@example.com",
@@ -60,7 +71,7 @@ def expire_hold(ref: str) -> None:
 
 def end_stay(ref: str) -> None:
     """Test time travel: the stay ended yesterday (so check-out has happened)."""
-    shift = scalar("SELECT (CURRENT_DATE - 1) - check_out FROM resort_app.bookings WHERE booking_reference = :r",
+    shift = scalar("SELECT ((now() AT TIME ZONE 'Asia/Kolkata')::date - 1) - check_out FROM resort_app.bookings WHERE booking_reference = :r",
                    r=ref)
     sql("UPDATE resort_app.booking_price_lines SET service_date = service_date + :s WHERE booking_id = "
         "(SELECT id FROM resort_app.bookings WHERE booking_reference = :r)", s=shift, r=ref)

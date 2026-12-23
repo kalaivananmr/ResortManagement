@@ -27,6 +27,7 @@ from app.models import Resort
 from app.models_booking import Booking, BookingAmendment
 from app.models_food import FoodMeal, FoodMenuOption, FoodPricingRule, FoodSelection
 from app.models_booking import TaxRule
+from app.services import stay as stay_dates
 from app.services.audit import write_audit
 from app.services.config_service import effective_config
 
@@ -124,6 +125,7 @@ def food_lines(db: Session, resort: Resort, check_in: date, check_out: date, gue
     by_type = {m.meal_type: m for m in meals(db, resort.id)}
     tax_rules = [t for t in db.scalars(select(TaxRule).where(TaxRule.resort_id == resort.id, TaxRule.is_active.is_(True),
                                                              TaxRule.applies_to == "FOOD"))]
+    gst = effective_config(db, resort.id, check_in).gst_enabled   # 9 Dec 2026: GST can be switched off
     lines, errors, seen = [], [], set()
     for s in selections:
         if s.persons == 0:
@@ -157,10 +159,7 @@ def food_lines(db: Session, resort: Resort, check_in: date, check_out: date, gue
             qty, unit, label = 1, Decimal(0), f"complimentary, {s.persons} persons"
         total = money(unit * qty)
         detail = []
-        if total > 0:
-            if not tax_rules:
-                errors.append("No tax rule applies to FOOD; add one under Rooms & pricing > Taxes")
-                continue
+        if total > 0 and gst:   # 9 Dec 2026: no FOOD tax rule = no tax on food
             detail = [{"tax_rule_id": t.id, "tax_name": t.tax_name, "rate": t.tax_rate,
                        "amount": money(total * t.tax_rate / 100), "sac_code": t.sac_code or SAC_FOOD}
                       for t in tax_rules if t.valid_from <= s.service_date and (t.valid_to is None or s.service_date <= t.valid_to)]
@@ -221,7 +220,7 @@ def change_meals(db: Session, resort: Resort, booking: Booking, selections: list
     booking = operations.lock(db, booking)
     if booking.status not in ("CONFIRMED", "CHECKED_IN"):
         raise HTTPException(409, f"Meals cannot be changed on a {booking.status} booking")
-    lines, errors = food_lines(db, resort, booking.check_in, booking.check_out, booking.guest_count, selections)
+    lines, errors = food_lines(db, resort, booking.check_in, stay_dates.last_day(booking), booking.guest_count, selections)
     if errors:
         raise HTTPException(422, {"message": errors[0], "errors": errors})
     cfg = effective_config(db, resort.id)
@@ -288,7 +287,7 @@ def clear_for_date_change(db: Session, booking: Booking, actor: int) -> Decimal:
 
 def booking_meals(db: Session, resort: Resort, booking: Booking) -> dict:
     sel = {(s.service_date, s.meal_type): s for s in current_selections(db, booking)}
-    menu = menu_for_stay(db, resort, booking.check_in, booking.check_out)
+    menu = menu_for_stay(db, resort, booking.check_in, stay_dates.last_day(booking))   # corporate: the outing day only
     for day in menu:
         for m in day["meals"]:
             s = sel.get((day["date"], m["meal_type"]))
@@ -304,8 +303,9 @@ def kitchen_sheet(db: Session, resort: Resort, start: date, end: date) -> dict:
     rows = db.execute(text("""
         SELECT s.service_date, m.meal_type::text AS meal_type, m.display_name, o.option_number, o.option_name,
                s.guest_quantity, s.special_instructions, b.booking_reference, b.status::text AS status, c.full_name,
-               (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
-                 JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id) AS rooms
+               (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)
+                     ELSE (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
+                     JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id) END) AS rooms
           FROM resort_app.booking_food_selections s
           JOIN resort_app.bookings b ON b.id = s.booking_id
           JOIN resort_app.customers c ON c.id = b.customer_id

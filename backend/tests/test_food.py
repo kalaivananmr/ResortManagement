@@ -234,7 +234,7 @@ def test_item5_food_refunded_in_full_on_cancellation(client, h, R):
     s = fresh(R, 1)
     lunch = option(client, s, 0, "LUNCH", "South Indian Meals")
     ref, _ = paid_booking(client, s, [sel(s, 0, "LUNCH", lunch)])
-    shift = scalar("SELECT (CURRENT_DATE + 2) - check_in FROM resort_app.bookings WHERE booking_reference = :r", r=ref)
+    shift = scalar("SELECT ((now() AT TIME ZONE 'Asia/Kolkata')::date + 2) - check_in FROM resort_app.bookings WHERE booking_reference = :r", r=ref)
     from tests.pay_helpers import sql
     sql("UPDATE resort_app.booking_price_lines SET service_date = service_date + :s WHERE booking_id = "
         "(SELECT id FROM resort_app.bookings WHERE booking_reference = :r)", s=shift, r=ref)

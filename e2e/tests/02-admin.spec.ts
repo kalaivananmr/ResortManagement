@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { login, shot } from './helpers'
+import { agesOf, login, setAges, shot } from './helpers'
 
 // Administrator journeys for Phase 1 (A2.1, A4, A5.8, A5.11, A5.12, A6.5, A13, A16).
 test.describe.serial('Administrator: configuration, terms and audit', () => {
@@ -24,7 +24,7 @@ test.describe.serial('Administrator: configuration, terms and audit', () => {
   }
   async function checkAges(ages: string) {
     await page.getByRole('link', { name: 'Occupancy & ages' }).click()
-    await page.getByTestId('ages').fill(ages)
+    await setAges(page, 'age', agesOf(ages))
     await page.getByTestId('check-occupancy').click()
     await expect(page.getByTestId('occupancy-result')).toBeVisible()
   }

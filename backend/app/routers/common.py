@@ -1,7 +1,7 @@
 """Endpoints available to any signed-in user (guest or employee)."""
 from datetime import date
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -18,10 +18,84 @@ def me(user: CurrentUser = Depends(get_current_user)):
     allowed = [m for m in menus.MENUS if m.code in user.menus]
     return {"user_id": user.user_id, "username": user.username, "display_name": user.display_name,
             "email": user.email, "roles": sorted(user.roles), "permissions": sorted(user.permissions),
-            "is_employee": user.is_employee,
+            "is_employee": user.is_employee, "local_sign_in": user.local,
             # CR-2: the sidebar is built from these (registry order); pages of other menus are refused.
             "menus": [m.out() for m in allowed],
             "denied_paths": [m.path for m in menus.MENUS if m.code not in user.menus]}
+
+
+class LoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=40)
+    password: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/auth/login")
+def staff_login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
+    """12 Dec 2026: staff other than administrators sign in here with their user name and password (default
+    'muttram@1' until they change it). Administrators use the Keycloak sign-in."""
+    from fastapi import HTTPException
+    from sqlalchemy import func, select
+
+    from app.models import Role, User, UserRole
+    from app.routers.booking import client_ip
+    from app.services import local_auth
+    from app.services.audit import write_audit
+    name, ip = body.username.strip(), client_ip(request)
+    local_auth.check_throttle(name, ip)
+    resort = get_resort(db)
+    u = db.scalar(select(User).where(User.resort_id == resort.id, func.lower(User.username) == name.lower()))
+    if u is None or not local_auth.verify_password(body.password, u.password_hash):
+        local_auth.note_failure(name, ip)
+        raise HTTPException(401, "Wrong user name or password")
+    if not u.is_active:
+        raise HTTPException(403, "This account is switched off. Ask the administrator.")
+    is_admin = db.scalar(select(func.count()).select_from(UserRole).join(Role, Role.id == UserRole.role_id)
+                         .where(UserRole.user_id == u.id, Role.role_code == "ADMIN"))
+    if is_admin:
+        raise HTTPException(403, "Administrators sign in with the administrator sign-in (authenticator app)")
+    local_auth.clear_failures(name)
+    token, expires_in = local_auth.issue_token(u.id, u.username)
+    write_audit(db, resort_id=resort.id, actor_user_id=u.id, entity_name="users", entity_id=u.id,
+                action="SIGN_IN", before=None, after={"username": u.username, "ip": ip})
+    return {"access_token": token, "token_type": "bearer", "expires_in": expires_in,
+            "username": u.username, "display_name": u.display_name}
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+@router.post("/auth/change-password")
+def change_password(body: PasswordChangeIn, db: Session = Depends(get_db),
+                    user: CurrentUser = Depends(get_current_user)):
+    from fastapi import HTTPException
+
+    from app.models import User
+    from app.services import local_auth
+    from app.services.audit import write_audit
+    if not user.local:
+        raise HTTPException(409, "Administrators change their password in the administrator sign-in")
+    u = db.get(User, user.user_id)
+    if not local_auth.verify_password(body.current_password, u.password_hash):
+        raise HTTPException(422, "The current password is wrong")
+    if body.new_password == body.current_password:
+        raise HTTPException(422, "Choose a password different from the current one")
+    u.password_hash = local_auth.hash_password(body.new_password)
+    write_audit(db, resort_id=user.resort_id, actor_user_id=user.user_id, entity_name="users", entity_id=u.id,
+                action="PASSWORD_CHANGED", before=None, after={"username": u.username})
+    return {"changed": True}
+
+
+@router.get("/ping")
+def ping(db: Session = Depends(get_db)):
+    """No sign-in needed: used by the installation scripts and monitoring to see that the API and database answer.
+    Detailed checks (backups, payments, WhatsApp) are on the administrator's System health page."""
+    from sqlalchemy import text
+    from app.config import settings
+    db.execute(text("SELECT 1"))
+    return {"status": "ok", "version": "1.12.0",
+            "mode": "pilot" if settings.payment_gateway == "simulator" else "live"}
 
 
 @router.get("/branding")
@@ -30,7 +104,21 @@ def branding(db: Session = Depends(get_db)):
     from app.services.pricing import active_rooms
     r = get_resort(db)
     rooms = active_rooms(db, r.id)
+    from fastapi import HTTPException
+
+    from app.services.config_service import effective_config
+    corporate = None
+    try:
+        cfg = effective_config(db, r.id)
+        separately = cfg.rooms_bookable_separately   # CR-6: room split by configuration
+        if cfg.corporate_enabled:                    # CR-8: what the booking page shows for the corporate package
+            corporate = {"rate_per_person": cfg.corporate_rate_per_person, "min_persons": cfg.corporate_min_persons,
+                         "max_persons": cfg.corporate_max_persons, "start": cfg.corporate_check_in_time,
+                         "end": cfg.corporate_check_out_time, "alcohol_policy": cfg.corporate_alcohol_policy}
+    except HTTPException:           # no configuration in effect today
+        separately = False
     return {"brand_color": r.brand_color, "property_name": r.name, "property_type": r.property_type,
+            "rooms_bookable_separately": separately, "corporate": corporate,
             "whole_property_capacity": r.whole_property_capacity or sum(x.max_guests for x in rooms),
             "address": r.billing_address, "gstin": r.gstin, "upi_ids": r.upi_ids or []}
 

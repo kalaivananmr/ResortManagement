@@ -210,9 +210,9 @@ def _paid_guest(client, R):
 
 def _age(ref, days):
     """Move a finished stay into the past (test helper), as if it ended `days` ago."""
-    sql("UPDATE resort_app.booking_price_lines SET service_date = CURRENT_DATE - :d - 1 WHERE booking_id = "
+    sql("UPDATE resort_app.booking_price_lines SET service_date = (now() AT TIME ZONE 'Asia/Kolkata')::date - :d - 1 WHERE booking_id = "
         "(SELECT id FROM resort_app.bookings WHERE booking_reference = :r)", d=days, r=ref)
-    sql("UPDATE resort_app.bookings SET check_in = CURRENT_DATE - :d - 1, check_out = CURRENT_DATE - :d, "
+    sql("UPDATE resort_app.bookings SET check_in = (now() AT TIME ZONE 'Asia/Kolkata')::date - :d - 1, check_out = (now() AT TIME ZONE 'Asia/Kolkata')::date - :d, "
         "status = 'CHECKED_OUT', updated_at = now() - make_interval(days => :d) WHERE booking_reference = :r", d=days, r=ref)
     sql("UPDATE resort_app.customers SET created_at = now() - make_interval(days => :d + 10) WHERE id = "
         "(SELECT customer_id FROM resort_app.bookings WHERE booking_reference = :r)", d=days, r=ref)

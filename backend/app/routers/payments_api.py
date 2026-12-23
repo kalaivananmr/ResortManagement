@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_resort
 from app.config import settings
+from app.services import stay as stay_dates
 from app.db import SessionLocal, get_db
 from app.models_booking import Booking
 from app.models_payments import Payment
@@ -68,7 +69,7 @@ def booking_status(ref: str, db: Session = Depends(get_db)):
     if b is None:
         raise HTTPException(404, "Booking not found")
     return {"reference": b.booking_reference, "status": b.status, "payment_state": b.payment_state,
-            "check_in": b.check_in, "check_out": b.check_out}
+            "check_in": b.check_in, "check_out": stay_dates.last_day(b), "package": b.package_code}
 
 
 class RazorpayVerifyIn(BaseModel):
@@ -121,7 +122,7 @@ sim = APIRouter(prefix="/api/sim-gateway", tags=["razorpay simulator (test only)
 
 
 def _sim_enabled():
-    if settings.payment_gateway != "simulator":
+    if settings.payment_gateway != "simulator" or not settings.simulators_allowed:
         raise HTTPException(404, "Not found")
 
 
@@ -153,7 +154,11 @@ def sim_checkout(obj_id: str, request: Request, error: str | None = None):
         raise HTTPException(404, "Unknown order or payment link")
     ret = request.query_params.get("return") or obj.get("callback_url") or settings.public_web_url
     notes = obj.get("notes") or {}
-    return PAGE.format(title="Lakshmi Resort", ref=html.escape(f"Booking {notes.get('booking_ref', '')}"),
+    from app.auth import get_resort as _resort
+    from app.db import SessionLocal as _S
+    with _S() as db:
+        name = _resort(db).name
+    return PAGE.format(title=html.escape(name), ref=html.escape(f"Booking {notes.get('booking_ref', '')}"),
                        amount=html.escape(fmt_inr(gw.rupees(obj["amount"]))), obj_id=html.escape(obj_id),
                        ret=html.escape(ret),
                        error=f'<p style="color:#b42318" data-testid="sim-error">{html.escape(error)}</p>' if error else "")

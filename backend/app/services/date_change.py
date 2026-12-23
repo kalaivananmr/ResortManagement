@@ -51,11 +51,16 @@ def _stay_request(db: Session, booking: Booking, ci: date, co: date) -> StayRequ
         AllocationRoom.allocation_id == booking.inventory_allocation_id))]
     return StayRequest(check_in=ci, check_out=co, adults=adults, child_ages=ages, room_ids=rooms,
                        whole_resort=booking.whole_resort, discount_rule_id=booking.discount_rule_id,
-                       manual_discount_percent=booking.manual_discount_percent)   # D-34: keep the discount
+                       manual_discount_percent=booking.manual_discount_percent,   # D-34: keep the discount
+                       manual_discount_flat=booking.manual_discount_flat,
+                       existing_rooms=True,                                        # CR-6: keep the booked rooms
+                       package=booking.package_code)                               # CR-8: a day outing stays one
 
 
 def quote(db: Session, resort: Resort, booking: Booking, ci: date, co: date, overrides: dict | None) -> dict:
     """What the change would cost, shown to the administrator before confirming (A5.6)."""
+    if booking.package_code == "CORPORATE":     # CR-8: a day outing moves to another single day
+        co = ci + timedelta(days=1)
     cfg = effective_config(db, resort.id)
     if booking.status != "CONFIRMED":
         raise HTTPException(409, f"Only a confirmed booking can change dates (status {booking.status})")
@@ -129,6 +134,8 @@ def quote(db: Session, resort: Resort, booking: Booking, ci: date, co: date, ove
 def apply(db: Session, resort: Resort, booking: Booking, ci: date, co: date, overrides: dict | None,
           requested_via: str, policy_accepted: bool, actor: int) -> dict:
     booking = db.scalar(select(Booking).where(Booking.id == booking.id).with_for_update().execution_options(populate_existing=True))
+    if booking.package_code == "CORPORATE":
+        co = ci + timedelta(days=1)
     qt = quote(db, resort, booking, ci, co, overrides)
     if qt["missing_rates"]:
         nights = ", ".join(f"{m['room']} on {m['date']}" for m in qt["missing_rates"])
@@ -235,6 +242,12 @@ def _reschedule(db: Session, resort: Resort, cfg, booking: Booking, delta: Decim
     """Keep the payment schedule in line with the new total (B8.5 step 7)."""
     rows = db.scalars(select(ScheduleRow).where(ScheduleRow.booking_id == booking.id)).all()
     due = max(payments.balance_due_at(resort, cfg, booking), now() + timedelta(days=1))
+    if booking.package_code == "CORPORATE":
+        # 23 Dec 2026: a day outing's extra charges are due by the end of the outing day, not the next day
+        from zoneinfo import ZoneInfo
+        end = datetime.combine(booking.check_in, cfg.corporate_check_out_time or cfg.check_out_time,
+                               ZoneInfo(resort.timezone))
+        due = max(payments.balance_due_at(resort, cfg, booking), min(due, max(end, now())))
     for r in rows:
         if r.payment_component in ("BALANCE", "ADDITIONAL") and r.status != "PAID":
             r.due_at = due

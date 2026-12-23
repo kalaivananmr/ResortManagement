@@ -32,6 +32,7 @@ class EnquiryIn(BaseModel):
     child_ages: list[int] = Field(default_factory=list, max_length=50)
     room_ids: list[int] = Field(default_factory=list)
     whole_resort: bool = False
+    package: str | None = Field(default=None, pattern="^CORPORATE$")   # 14 Dec 2026: corporate day outing
     food_requirements: str | None = Field(default=None, max_length=1000)
     follow_up_at: datetime | None = None
     remarks: str | None = Field(default=None, max_length=2000)
@@ -46,10 +47,14 @@ class EnquiryPatch(BaseModel):
 
 
 def _quote(db: Session, resort: Resort, body: EnquiryIn) -> tuple[str, Decimal | None]:
-    if not (body.check_in and body.check_out and body.adults and (body.room_ids or body.whole_resort)):
+    if body.package == "CORPORATE" and body.check_in and not body.check_out:
+        body.check_out = date.fromordinal(body.check_in.toordinal() + 1)     # a day outing: the day is blocked
+    if not (body.check_in and body.check_out and body.adults and (body.room_ids or body.whole_resort or body.package)):
         return "Dates, guests and rooms needed for a quote", None
+    corp = body.package == "CORPORATE"
     req = StayRequest(check_in=body.check_in, check_out=body.check_out, adults=body.adults,
-                      child_ages=body.child_ages, room_ids=body.room_ids, whole_resort=body.whole_resort)
+                      child_ages=[] if corp else body.child_ages, room_ids=[] if corp else body.room_ids,
+                      whole_resort=body.whole_resort or corp, package=body.package)
     try:
         q = build_quote(db, resort, req)
     except HTTPException as e:
@@ -58,6 +63,8 @@ def _quote(db: Session, resort: Resort, body: EnquiryIn) -> tuple[str, Decimal |
     taken = inventory.conflicts(db, resort.id, [r["id"] for r in q["rooms"]], body.check_in, body.check_out)
     if taken:
         return "Not available for these dates", q["total"]
+    if corp:
+        return f"Available: corporate day outing on {body.check_in:%d %b %Y}, {body.adults} persons", q["total"]
     return f"Available: {', '.join(r['name'] for r in q['rooms'])}, {q['nights']} night(s)", q["total"]
 
 
@@ -70,14 +77,15 @@ def create(db: Session, resort: Resort, body: EnquiryIn, actor: int) -> dict:
     eid = db.execute(text("""
         INSERT INTO resort_app.enquiries (resort_id, customer_id, channel, requested_check_in, requested_check_out,
             guest_count, enquiry_status, enquiry_notes, assigned_user_id, adults, child_ages, room_ids, whole_resort,
-            food_requirements, availability_result, quoted_total, quoted_at, follow_up_at, remarks)
+            food_requirements, availability_result, quoted_total, quoted_at, follow_up_at, remarks, package)
         VALUES (:r, :c, CAST(:ch AS resort_app.enquiry_channel), :ci, :co, :g, :s, NULL, :u, :a, CAST(:ages AS jsonb),
-            CAST(:rooms AS jsonb), :w, :f, :res, :t, CASE WHEN :t IS NULL THEN NULL ELSE now() END, :fu, :rm)
+            CAST(:rooms AS jsonb), :w, :f, :res, CAST(:t AS numeric), CASE WHEN CAST(:t AS numeric) IS NULL THEN NULL ELSE now() END, :fu, :rm, :pk)
         RETURNING id"""), {"r": resort.id, "c": cust.id, "ch": body.channel, "ci": body.check_in, "co": body.check_out,
                            "g": (body.adults or 0) + len(body.child_ages) or None, "s": status,
                            "u": body.assigned_user_id or actor, "a": body.adults, "ages": json.dumps(body.child_ages),
-                           "rooms": json.dumps(body.room_ids), "w": body.whole_resort, "f": body.food_requirements,
-                           "res": result, "t": total, "fu": body.follow_up_at, "rm": body.remarks}).scalar()
+                           "rooms": json.dumps(body.room_ids), "w": body.whole_resort or body.package == "CORPORATE", "f": body.food_requirements,
+                           "res": result, "t": total, "fu": body.follow_up_at, "rm": body.remarks,
+                           "pk": body.package}).scalar()
     write_audit(db, resort_id=resort.id, actor_user_id=actor, entity_name="enquiries", entity_id=eid, action="CREATE",
                 before=None, after={"status": status, "quoted_total": total, "availability": result})
     return get(db, eid)
@@ -104,7 +112,7 @@ def link_booking(db: Session, eid: int, booking_id: int) -> None:
 
 SELECT = """
     SELECT e.id, e.channel::text AS channel, e.enquiry_status AS status, e.requested_check_in AS check_in,
-           e.requested_check_out AS check_out, e.adults, e.child_ages, e.room_ids, e.whole_resort, e.food_requirements,
+           e.requested_check_out AS check_out, e.adults, e.child_ages, e.room_ids, e.whole_resort, e.package, e.food_requirements,
            e.availability_result, e.quoted_total, e.quoted_at, e.follow_up_at, e.remarks, e.created_at,
            c.full_name, c.mobile_e164 AS mobile, u.display_name AS assigned_to, e.assigned_user_id,
            (SELECT booking_reference FROM resort_app.bookings b WHERE b.enquiry_id = e.id LIMIT 1) AS booking_reference

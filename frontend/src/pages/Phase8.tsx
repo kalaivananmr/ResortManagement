@@ -2,7 +2,8 @@
 // retention (A20, D-38), system health (A19, B11.1), and the walk-in desk payment (D-39).
 import { useEffect, useState } from 'react'
 import { ApiError, api, send } from '../api'
-import { fmtDate } from '../booking'
+import { useBranding } from '../ui'
+import { fmtDate, stayDates } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 import { GuestRequestForm } from './Changes'
 import { GuestMeals } from './Food'
@@ -12,7 +13,7 @@ const channel = () => (window.matchMedia?.('(display-mode: standalone)').matches
 
 // ---------------------------------------------------------------- customer: My bookings
 
-type MyBooking = { reference: string; status: string; check_in: string; check_out: string; guest_count: number; total_amount: number
+type MyBooking = { reference: string; status: string; check_in: string; check_out: string; package_code?: string | null; guest_count: number; total_amount: number
   amount_due: number; payment_state: string; rooms: string | null; whole_resort: boolean; discount_amount: number }
 type Profile = { full_name: string; mobile: string; email: string | null; consents: { whatsapp: boolean; marketing: boolean }
   requests: { id: number; request_type: string; status: string; details: string | null; resolution_notes: string | null; received_at: string; closed_at: string | null }[]
@@ -21,6 +22,7 @@ type Profile = { full_name: string; mobile: string; email: string | null; consen
 const LABEL: Record<string, string> = { ACCESS: 'See my data', CORRECTION: 'Correct my data', DELETION: 'Delete my data', WITHDRAW_CONSENT: 'Withdraw consent' }
 
 export function MyBookings() {
+  const brand = useBranding()
   const [token, setToken] = useState<string | null>(sessionStorage.getItem('guest_token'))
   const [mobile, setMobile] = useState('')
   const [otp, setOtp] = useState<{ dev_code?: string } | null>(null)
@@ -60,7 +62,7 @@ export function MyBookings() {
   return (
     <div className="public">
       <header className="public-head">
-        <div className="brand-lg">Lakshmi Resort</div>
+        <div className="brand-lg">{brand?.property_name ?? ''}</div>
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <span className="subtitle" style={{ margin: 0, color: 'var(--brand-ink-soft)' }}>My bookings</span>
           <a href="/book" className="head-link">Book a stay</a>
@@ -103,7 +105,7 @@ export function MyBookings() {
                     <div className="row" style={{ justifyContent: 'space-between' }}>
                       <strong>{b.reference}</strong><span className={`badge st-${b.status}`}>{b.status.replace(/_/g, ' ')}</span>
                     </div>
-                    <div>{b.whole_resort ? 'Whole resort' : b.rooms} · {fmtDate(b.check_in)} → {fmtDate(b.check_out)} · {b.guest_count} guests</div>
+                    <div>{b.whole_resort ? 'Whole villa' : b.rooms} · {stayDates(b.check_in, b.check_out, b.package_code)} · {b.guest_count} guests</div>
                     <div>Total {inr(b.total_amount)}{Number(b.discount_amount) > 0 ? ` (discount ${inr(b.discount_amount)})` : ''}{Number(b.amount_due) > 0 ? ` · due ${inr(b.amount_due)}` : ''}</div>
                     <button className="secondary" data-testid={`my-open-${b.reference}`} aria-expanded={open === b.reference}
                       onClick={() => setOpen(open === b.reference ? null : b.reference)}>{open === b.reference ? 'Hide details' : 'Details, payment and requests'}</button>
@@ -384,29 +386,41 @@ export function SystemHealth() {
 
 // ---------------------------------------------------------------- staff: walk-in paid at the desk (D-39)
 
-export function WalkInPayment({ reference, advance, total, reload }: { reference: string; advance: number; total: number; reload: () => void }) {
+export function WalkInPayment({ reference, advance, total, reload, walkIn = true }: { reference: string; advance: number; total: number; reload: () => void; walkIn?: boolean }) {
+  // 20 Dec 2026: staff enter the money received (advance of any amount below the total, or the full amount); the
+  // booking is confirmed at once, and a second person checks the payment later on Offline payments.
   const me = useMe()
-  const [method, setMethod] = useState('CASH')
+  const [method, setMethod] = useState(walkIn ? 'CASH' : 'UPI')
   const [ref, setRef] = useState('')
+  const [kind, setKind] = useState<'ADVANCE' | 'FULL'>('ADVANCE')
+  const [amount, setAmount] = useState(String(advance || ''))
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   if (!can(me, 'payment.record_offline')) return null
-  const record = async (amount: number) => {
+  const value = kind === 'FULL' ? total : Number(amount)
+  const record = async () => {
     setMsg(null)
     try {
-      await send('POST', `/api/staff/bookings/${reference}/offline-payments`, { amount: String(amount), method, reference: ref || null })
-      setMsg({ ok: true, text: 'Recorded. A second person must verify it (Offline payments); the booking is confirmed then.' }); reload()
+      await send('POST', `/api/staff/bookings/${reference}/offline-payments`, { amount: String(value), method, reference: ref || null, kind })
+      setMsg({ ok: true, text: 'Booking confirmed. A second person checks this payment on Offline payments.' }); reload()
     } catch (e) { setMsg({ ok: false, text: `${(e as ApiError).status}: ${(e as ApiError).message}` }) }
   }
   return (
     <div className="panel" data-testid="walkin-pay">
-      <h2>Walk-in: payment at the desk (D-39)</h2>
+      <h2>{walkIn ? 'Payment received at the desk' : 'Payment received (no payment link)'}</h2>
+      <p className="muted">For money paid to the resort without a payment link: cash, the resort's UPI, or a booking site or agent. The booking is confirmed when you record it; a second person checks the payment later on Offline payments.</p>
       {msg && <div className={`banner ${msg.ok ? 'ok' : 'bad'}`} data-testid="walkin-message">{msg.text}</div>}
-      <div className="row">
-        <select data-testid="walkin-method" value={method} onChange={(e) => setMethod(e.target.value)}><option>CASH</option><option>UPI</option></select>
+      <div className="row" style={{ alignItems: 'center' }}>
+        <label><input type="radio" name={`rk-${reference}`} data-testid="walkin-kind-advance" checked={kind === 'ADVANCE'} onChange={() => setKind('ADVANCE')} /> Advance ₹</label>
+        <input data-testid="walkin-amount" type="number" min={1} style={{ width: 120 }} value={amount} placeholder={String(advance)} disabled={kind !== 'ADVANCE'}
+          onChange={(e) => setAmount(e.target.value)} />
+        <label><input type="radio" name={`rk-${reference}`} data-testid="walkin-kind-full" checked={kind === 'FULL'} onChange={() => setKind('FULL')} /> Full {inr(total)}</label>
+        <select data-testid="walkin-method" value={method} onChange={(e) => setMethod(e.target.value)}><option value="CASH">Cash</option><option value="UPI">UPI</option></select>
         {method === 'UPI' && <input data-testid="walkin-ref" placeholder="UPI transaction ref" value={ref} onChange={(e) => setRef(e.target.value)} />}
-        <button className="secondary" data-testid="walkin-advance" onClick={() => record(advance)}>Advance {inr(advance)} received</button>
-        <button data-testid="walkin-full" onClick={() => record(total)}>Full {inr(total)} received</button>
+        <button data-testid="walkin-record" disabled={!(value > 0) || (method === 'UPI' && !ref.trim())} onClick={record}>
+          Record {value > 0 ? inr(value) : ''} received and confirm
+        </button>
       </div>
+      {kind === 'ADVANCE' && Number(amount) !== advance && Number(amount) > 0 && <small data-testid="walkin-advance-note">The advance (non-refundable part) becomes {inr(Number(amount))}.</small>}
     </div>
   )
 }

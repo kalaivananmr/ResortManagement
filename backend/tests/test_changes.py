@@ -52,7 +52,7 @@ def booked(client, R, option="FULL", stay=None):
 
 
 def move_check_in(ref: str, days_from_today: int, nights: int = 1):
-    sql("UPDATE resort_app.bookings SET check_in = CURRENT_DATE + :d, check_out = CURRENT_DATE + :d + :n "
+    sql("UPDATE resort_app.bookings SET check_in = (now() AT TIME ZONE 'Asia/Kolkata')::date + :d, check_out = (now() AT TIME ZONE 'Asia/Kolkata')::date + :d + :n "
         "WHERE booking_reference = :r", d=days_from_today, n=nights, r=ref)
 
 

@@ -42,7 +42,7 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
     if code == "kitchen-sheet":
         from app.services.food import kitchen_sheet
         ks = kitchen_sheet(db, resort, start, end)
-        cols = ["Date", "Meal", "Option", "Persons", "Bookings (persons, rooms, dietary notes)"]
+        cols = ["Date", "Meal", "Option", "Persons", "Bookings (persons, booked for, dietary notes)"]
         rows = [[e["date"], e["meal"], e["option"], e["persons"],
                  "; ".join(f"{b['reference']} {b['guest']} ({b['persons']}, {b['rooms']}"
                            f"{', ' + b['instructions'] if b['instructions'] else ''})" for b in e["bookings"])]
@@ -51,14 +51,15 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
     if code in P2:
         return P2[code](db, resort, code, p)
     if code == "arrivals-departures":
-        cols = ["Movement", "Date", "Reference", "Guest", "Mobile", "Rooms", "Guests", "Status", "Payment state", "Amount due"]
+        cols = ["Movement", "Date", "Reference", "Guest", "Mobile", "Booked for", "Guests", "Status", "Payment state", "Amount due"]
         rows = db.execute(text("""
             SELECT m.kind, m.day, b.booking_reference, c.full_name, c.mobile_e164,
-                   (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
-                     JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id),
+                   (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)
+                     ELSE (SELECT string_agg(r.room_name, ', ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar
+                     JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id) END),
                    b.guest_count, b.status::text, b.payment_state::text, b.amount_due
               FROM resort_app.bookings b JOIN resort_app.customers c ON c.id = b.customer_id
-              CROSS JOIN LATERAL (VALUES ('Arrival', b.check_in), ('Departure', b.check_out)) m(kind, day)
+              CROSS JOIN LATERAL (VALUES ('Arrival', b.check_in), ('Departure', CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END)) m(kind, day)
              WHERE b.resort_id = :r AND m.day BETWEEN :s AND :e
                AND b.status IN ('CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT')
              ORDER BY m.day, m.kind, b.booking_reference"""), p).all()
@@ -66,7 +67,7 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
         cols = ["Reference", "Guest", "Mobile", "Check-in", "Check-out", "Status", "Total", "Paid", "Due", "Due by",
                 "Payment state"]
         rows = db.execute(text("""
-            SELECT b.booking_reference, c.full_name, c.mobile_e164, b.check_in, b.check_out, b.status::text,
+            SELECT b.booking_reference, c.full_name, c.mobile_e164, b.check_in, (CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END) AS check_out, b.status::text,
                    b.total_amount, b.amount_paid - b.amount_refunded, b.amount_due, b.next_due_at, b.payment_state::text
               FROM resort_app.bookings b JOIN resort_app.customers c ON c.id = b.customer_id
              WHERE b.resort_id = :r AND b.amount_due > 0 AND b.status IN ('CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT')
@@ -76,7 +77,7 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
         cols = ["Date", "Reference", "Guest", "Stay", "Outcome", "By", "Reason", "Paid", "Refunded"]
         rows = db.execute(text("""
             SELECT COALESCE(b.cancelled_at, b.updated_at)::date, b.booking_reference, c.full_name,
-                   b.check_in || ' to ' || b.check_out, b.status::text, COALESCE(b.cancelled_by, 'STAFF'),
+                   (CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in || ' (day outing)' ELSE b.check_in || ' to ' || b.check_out END), b.status::text, COALESCE(b.cancelled_by, 'STAFF'),
                    COALESCE(b.cancellation_reason, (SELECT change_reason FROM resort_app.booking_status_history h
                      WHERE h.booking_id = b.id AND h.new_status = 'NO_SHOW' LIMIT 1)),
                    b.amount_paid, b.amount_refunded
@@ -245,7 +246,8 @@ def reconciliation_items(db: Session, resort: Resort, code: str, p: dict) -> dic
 def discounts_given(db: Session, resort: Resort, code: str, p: dict) -> dict:
     rows = db.execute(text("""
         SELECT b.created_at::date, b.booking_reference, b.status::text,
-               CASE WHEN b.manual_discount_percent IS NOT NULL THEN 'Manual ' || b.manual_discount_percent || '%'
+               CASE WHEN b.manual_discount_flat IS NOT NULL THEN 'Manual Rs ' || b.manual_discount_flat
+                    WHEN b.manual_discount_percent IS NOT NULL THEN 'Manual ' || b.manual_discount_percent || '%'
                     ELSE d.rule_name END, COALESCE(b.discount_code, '-'), COALESCE(u.display_name, '-'),
                COALESCE(b.manual_discount_reason, '-'), b.discount_amount, b.total_amount
           FROM resort_app.bookings b LEFT JOIN resort_app.discount_rules d ON d.id = b.discount_rule_id

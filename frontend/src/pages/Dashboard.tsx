@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { ErrorPanel, Page, fmtTime, inr, useApi, useMe } from '../ui'
+import { ErrorPanel, Page, fmtTime, inr, useApi, useBranding, useMe } from '../ui'
 
 type Overview = {
   resort: { name: string; code: string; timezone: string }
@@ -20,7 +20,10 @@ type Overview = {
   settings_pending_decision: string[]
 }
 
+const RANK: Record<string, number> = { BOOKED: 3, HELD: 2, BLOCKED: 1, FREE: 0 }
+
 export default function Dashboard() {
+  const brand = useBranding()
   const me = useMe()
   const { data, error } = useApi<Overview>(me.is_employee ? '/api/staff/overview' : null)
 
@@ -57,14 +60,18 @@ export default function Dashboard() {
         </div>
       </div>
       <div className="panel">
-        <h2>Rooms tonight</h2>
+        <h2>Whole villa tonight</h2>
         <div className="cards" data-testid="rooms-tonight">
-          {data.rooms.map((r) => (
-            <div className="card" key={r.id}>
-              <div className="k">{r.name} · {r.max_guests} guests ({r.standard_guest_count ?? '—'} included)</div>
-              <div className="v"><span className={'cell ' + r.tonight} style={{ padding: '2px 10px', borderRadius: 6 }}>{r.tonight}</span></div>
-            </div>
-          ))}
+          {(() => {   // 9 Dec 2026: the villa is let only as a whole, so one status for the whole villa
+            const tonight = data.rooms.map((r) => r.tonight).sort((a, b) => (RANK[b] ?? 0) - (RANK[a] ?? 0))[0] ?? 'FREE'
+            const cap = brand?.whole_property_capacity ?? data.rooms.reduce((a, r) => a + r.max_guests, 0)
+            return (
+              <div className="card">
+                <div className="k">Whole {(brand?.property_type ?? 'villa').toLowerCase()} · up to {cap} guests</div>
+                <div className="v"><span className={'cell ' + tonight} style={{ padding: '2px 10px', borderRadius: 6 }}>{tonight}</span></div>
+              </div>
+            )
+          })()}
         </div>
       </div>
       <div className="panel">

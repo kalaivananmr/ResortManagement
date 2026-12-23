@@ -99,10 +99,7 @@ def checks(db: Session) -> dict:
     add("Restore test (RTO)", rt_ok,
         f"{rt.details.get('restore_minutes')} min, {rt.finished_at:%d %b %Y}" if rt else "never",
         f"A full restore tested at least every quarter, within {RTO_MINUTES} minutes (D-37)")
-    last_ret = q("SELECT max(ran_at) FROM resort_app.retention_runs")
-    r_age = _age_minutes(last_ret)
-    add("Personal-data retention job", r_age is not None and r_age <= 26 * 60,
-        f"{round(r_age / 60, 1)} h ago" if r_age is not None else "never", "Daily anonymisation run (D-38)")
+    # CR-10 (8 Dec 2026): guest records are kept; there is no daily anonymisation job to watch any more.
     add("Payment gateway", settings.payment_gateway != "simulator", settings.payment_gateway,
         "Simulator until the live Razorpay keys are set")
     add("WhatsApp", settings.whatsapp_provider == "meta", settings.whatsapp_provider,
