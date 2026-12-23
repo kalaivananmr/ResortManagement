@@ -1,7 +1,7 @@
 """Change request of 18 Dec 2026 (release 1.11.0):
 1. the staff discount box takes "10%" (a percentage) or "1000" (a flat amount);
 2. the advance is editable on a staff booking (default: the resort's advance setting);
-3. at check-in the name of every guest (children too) is captured; photo ID stays mandatory for adults;
+3. at check-in the guests' names are captured (since 23 Dec 2026 one guest's name and photo ID are required);
 4. booking sources (mode of booking) kept by the administrator and listed on the booking page;
 5. the security deposit can be taken at booking or check-in and is refunded after check-out in cash or by UPI."""
 from decimal import Decimal
@@ -124,19 +124,18 @@ def test_default_advance_is_the_setting(client, h, R):
     assert amt(b["price"]["non_refundable"]) == amt(q["payment_options"]["ADVANCE"]["pay_now"])
 
 
-# ---------------------------------------------------------------- 3. every guest named at check-in
+# ---------------------------------------------------------------- 3. guests named at check-in
+# 23 Dec 2026: only one guest's name and photo ID are required; the others (children too) are optional
 
-def test_check_in_needs_the_name_of_every_guest(client, h, R):
+def test_check_in_names_the_guests_given(client, h, R):
     stay = {**fresh(R, 2), "adults": 1, "child_ages": [6]}
     ref = booked(client, R, "FULL", stay)
     arrive(ref)
     rows = staff_view(client, h, ref, "frontdesk1")["guest_rows"]
     adult = next(g for g in rows if g["type"] == "ADULT")
     child = next(g for g in rows if g["type"] != "ADULT")
-    body = {"guests": [{"guest_id": adult["id"], "name": "Asha", "id_type": "AADHAAR", "id_number": "1111-2222-3333"}]}
-    r = client.post(f"/api/staff/bookings/{ref}/check-in", headers=h["frontdesk1"], json=body)
-    assert r.status_code == 422 and "every guest" in r.text
-    body["guests"].append({"guest_id": child["id"], "name": "Ravi"})          # a child needs no photo ID
+    body = {"guests": [{"guest_id": adult["id"], "name": "Asha", "id_type": "AADHAAR", "id_number": "1111-2222-3333"},
+                       {"guest_id": child["id"], "name": "Ravi"}]}          # a child needs no photo ID
     r = client.post(f"/api/staff/bookings/{ref}/check-in", headers=h["frontdesk1"], json=body)
     assert r.status_code == 200, r.text
     names = {g["name"] for g in staff_view(client, h, ref, "frontdesk1")["guest_rows"]}

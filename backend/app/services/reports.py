@@ -59,7 +59,7 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
                      JOIN resort_app.rooms r ON r.id = ar.room_id WHERE ar.allocation_id = b.inventory_allocation_id) END),
                    b.guest_count, b.status::text, b.payment_state::text, b.amount_due
               FROM resort_app.bookings b JOIN resort_app.customers c ON c.id = b.customer_id
-              CROSS JOIN LATERAL (VALUES ('Arrival', b.check_in), ('Departure', b.check_out)) m(kind, day)
+              CROSS JOIN LATERAL (VALUES ('Arrival', b.check_in), ('Departure', CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END)) m(kind, day)
              WHERE b.resort_id = :r AND m.day BETWEEN :s AND :e
                AND b.status IN ('CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT')
              ORDER BY m.day, m.kind, b.booking_reference"""), p).all()
@@ -67,7 +67,7 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
         cols = ["Reference", "Guest", "Mobile", "Check-in", "Check-out", "Status", "Total", "Paid", "Due", "Due by",
                 "Payment state"]
         rows = db.execute(text("""
-            SELECT b.booking_reference, c.full_name, c.mobile_e164, b.check_in, b.check_out, b.status::text,
+            SELECT b.booking_reference, c.full_name, c.mobile_e164, b.check_in, (CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END) AS check_out, b.status::text,
                    b.total_amount, b.amount_paid - b.amount_refunded, b.amount_due, b.next_due_at, b.payment_state::text
               FROM resort_app.bookings b JOIN resort_app.customers c ON c.id = b.customer_id
              WHERE b.resort_id = :r AND b.amount_due > 0 AND b.status IN ('CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT')
@@ -77,7 +77,7 @@ def run(db: Session, resort: Resort, code: str, start: date, end: date) -> dict:
         cols = ["Date", "Reference", "Guest", "Stay", "Outcome", "By", "Reason", "Paid", "Refunded"]
         rows = db.execute(text("""
             SELECT COALESCE(b.cancelled_at, b.updated_at)::date, b.booking_reference, c.full_name,
-                   b.check_in || ' to ' || b.check_out, b.status::text, COALESCE(b.cancelled_by, 'STAFF'),
+                   (CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in || ' (day outing)' ELSE b.check_in || ' to ' || b.check_out END), b.status::text, COALESCE(b.cancelled_by, 'STAFF'),
                    COALESCE(b.cancellation_reason, (SELECT change_reason FROM resort_app.booking_status_history h
                      WHERE h.booking_id = b.id AND h.new_status = 'NO_SHOW' LIMIT 1)),
                    b.amount_paid, b.amount_refunded

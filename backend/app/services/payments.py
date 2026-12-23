@@ -32,6 +32,7 @@ from app.models_booking import Booking, BookingStatusHistory, Customer, Inventor
 from app.models_payments import Payment, PaymentLink, Refund, ScheduleRow
 from app.services import gateway as gw
 from app.services import messaging
+from app.services import stay as stay_dates
 from app.services.audit import write_audit
 from app.services.config_service import effective_config
 from app.services.inventory import ROOM_CONFLICT
@@ -55,9 +56,13 @@ def _key(prefix: str) -> str:
 def balance_due_at(resort: Resort, cfg, booking: Booking) -> datetime:
     """Item 3 (decided): before check-in (hours/days) or at check-out. Unset = at check-in."""
     tz = ZoneInfo(resort.timezone)
-    arrive = datetime.combine(booking.check_in, cfg.check_in_time, tz)
+    corp = booking.package_code == "CORPORATE"   # 23 Dec 2026: a day outing starts and ends on its own day
+    arrive = datetime.combine(booking.check_in, (cfg.corporate_check_in_time or cfg.check_in_time) if corp
+                              else cfg.check_in_time, tz)
     t, v = cfg.balance_deadline_type, cfg.balance_deadline_value or 0
     if t == "AT_CHECK_OUT":
+        if corp:
+            return datetime.combine(booking.check_in, cfg.corporate_check_out_time or cfg.check_out_time, tz)
         return datetime.combine(booking.check_out, cfg.check_out_time, tz)
     if t == "HOURS_BEFORE_CHECKIN":
         return arrive - timedelta(hours=v)
@@ -170,7 +175,7 @@ def template_values(db: Session, booking: Booking, cust: Customer) -> dict:
     resort = db.get(Resort, booking.resort_id)
     return {"resort": resort.name, "guest_name": (cust.full_name or "Guest").split()[0] if cust.full_name else "Guest",
             "reference": booking.booking_reference, "check_in": f"{booking.check_in:%d %b %Y}",
-            "check_out": f"{booking.check_out:%d %b %Y}"}
+            "check_out": f"{stay_dates.last_day(booking):%d %b %Y}"}
 
 
 # ---------------------------------------------------------------- starting a payment
@@ -261,7 +266,7 @@ def create_link(db: Session, resort: Resort, booking: Booking, *, purpose: str, 
     db.flush()
     until = expires_at.astimezone(ZoneInfo(resort.timezone)).strftime("%d %b %Y, %I:%M %p")
     body = (f"{resort.name}: please pay {fmt_inr(amount)} for booking {booking.booking_reference} "
-            f"({booking.check_in:%d %b} to {booking.check_out:%d %b}) using this secure link: {link['short_url']} . "
+            f"({stay_dates.stay_text(booking)}) using this secure link: {link['short_url']} . "
             f"The link and your dates are held until {until}.")
     for channel, on, to in (("WHATSAPP", via_whatsapp, cust.mobile_e164), ("EMAIL", via_email, cust.email)):
         if on and notify:
@@ -431,8 +436,7 @@ def send_rules(db: Session, resort: Resort, booking: Booking) -> int | None:
     cust = db.get(Customer, booking.customer_id)
     if not cust or not cust.mobile_e164:
         return None
-    when = (f"{booking.check_in:%d %b %Y}" if booking.package_code == "CORPORATE"
-            else f"{booking.check_in:%d %b} to {booking.check_out:%d %b %Y}")
+    when = stay_dates.stay_text(booking)
     return messaging.queue(
         db, resort_id=resort.id, booking_id=booking.id, customer_id=cust.id, event_code="BOOKING_RULES",
         channel="WHATSAPP", to=cust.mobile_e164, subject=f"Rules and regulations - booking {booking.booking_reference}",
@@ -911,7 +915,8 @@ def receipt(db: Session, resort: Resort, pay: Payment) -> dict:
                        "address": resort.billing_address},
             "customer": {"name": cust.full_name, "mobile": cust.mobile_e164},
             "booking": {"reference": booking.booking_reference, "check_in": booking.check_in,
-                        "check_out": booking.check_out, "total": booking.total_amount},
+                        "check_out": stay_dates.last_day(booking), "total": booking.total_amount,
+                        "package": booking.package_code},
             "payment": {"kind": pay.payment_kind, "amount": pay.amount, "method": pay.method,
                         "reference": pay.offline_reference or pay.provider_payment_id, "offline": pay.is_offline},
             "amount_paid_to_date": booking.amount_paid - booking.amount_refunded, "amount_due": booking.amount_due,

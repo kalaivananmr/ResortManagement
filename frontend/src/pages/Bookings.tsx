@@ -119,7 +119,7 @@ function ShareBill({ data, reload }: { data: Detail; reload: () => void }) {
   if (!['CONFIRMED', 'CHECKED_IN', 'CHECKED_OUT'].includes(data.status)) return null
   const share = (foodOnly: boolean) => openWhatsApp(data.customer.mobile, billText({
     property: brand?.property_name ?? 'Lakshmi Resort', reference: data.reference, guest: data.customer.name,
-    checkIn: data.check_in, checkOut: data.check_out, lines, total: data.price.total,
+    checkIn: data.check_in, checkOut: data.check_out, pkg: data.package, lines, total: data.price.total,
     paid: data.payment_detail.amount_paid, due: data.payment_detail.amount_due, foodOnly }))
   return (
     <>
@@ -155,7 +155,7 @@ export function BookingDetail() {
         <h2>Price snapshot</h2>
         <p className="subtitle">Kept as recorded; later price-list changes do not alter it (A9). Price list as of {fmtDateTime(p.price_list_as_of)}.</p>
         <table data-testid="detail-lines">
-          <thead><tr><th>Night</th><th>Item</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Amount</th><th className="num">Tax</th></tr></thead>
+          <thead><tr><th>Date</th><th>Item</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Amount</th><th className="num">Tax</th></tr></thead>
           <tbody>{p.lines.map((l, i) => (
             <tr key={i}><td>{fmtDate(l.service_date)}</td><td>{l.description}</td><td className="num">{l.quantity}</td>
               <td className="num">{inr(l.unit_amount)}</td>

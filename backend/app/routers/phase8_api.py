@@ -24,7 +24,7 @@ staff = APIRouter(prefix="/api/staff", tags=["staff: discounts"], dependencies=[
 @my.get("/bookings")
 def my_bookings(db: Session = Depends(get_db), g: otp.GuestSession = Depends(otp.get_guest)):
     rows = db.execute(text("""
-        SELECT b.booking_reference AS reference, b.status::text AS status, b.check_in, b.check_out, b.guest_count,
+        SELECT b.booking_reference AS reference, b.status::text AS status, b.check_in, (CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END) AS check_out, b.package_code, b.guest_count,
                b.total_amount, b.amount_due, b.payment_state::text AS payment_state, b.whole_resort, b.discount_amount,
                (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)
                      ELSE (SELECT string_agg(r.room_name, ' + ' ORDER BY r.sort_order) FROM resort_app.allocation_rooms ar

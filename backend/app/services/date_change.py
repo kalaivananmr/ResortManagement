@@ -242,6 +242,12 @@ def _reschedule(db: Session, resort: Resort, cfg, booking: Booking, delta: Decim
     """Keep the payment schedule in line with the new total (B8.5 step 7)."""
     rows = db.scalars(select(ScheduleRow).where(ScheduleRow.booking_id == booking.id)).all()
     due = max(payments.balance_due_at(resort, cfg, booking), now() + timedelta(days=1))
+    if booking.package_code == "CORPORATE":
+        # 23 Dec 2026: a day outing's extra charges are due by the end of the outing day, not the next day
+        from zoneinfo import ZoneInfo
+        end = datetime.combine(booking.check_in, cfg.corporate_check_out_time or cfg.check_out_time,
+                               ZoneInfo(resort.timezone))
+        due = max(payments.balance_due_at(resort, cfg, booking), min(due, max(end, now())))
     for r in rows:
         if r.payment_component in ("BALANCE", "ADDITIONAL") and r.status != "PAID":
             r.due_at = due

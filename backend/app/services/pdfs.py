@@ -264,20 +264,22 @@ def invoice_pdf(db: Session, invoice_id: int) -> tuple[bytes, str]:
     lines = x.get("lines") or []
     pdf.heading("Charges", 11.5)
     gst = bool(sel.get("gstin"))
+    # 23 Dec 2026: each line at its original amount (before the discount), then the discount, then the subtotal
     head = ["Date", "Description", "SAC", "Qty", "Rate", "Amount", "Tax"] if gst else \
-           ["Date", "Description", "Qty", "Rate", "Amount"]
-    widths = [22, 64, 16, 12, 24, 22, 18] if gst else [24, 90, 14, 25, 25]
+           ["Date", "Item", "Qty", "Rate", "Amount", "Tax"]
+    widths = [22, 64, 16, 12, 24, 22, 18] if gst else [24, 78, 14, 24, 24, 14]
     rows = []
     for ln in lines:
         d = date.fromisoformat(ln["date"]).strftime("%d %b") if ln.get("date") else ""
         qty = Decimal(str(ln.get("quantity") or 0)).normalize()
+        gross = Decimal(str(ln.get("amount") or 0)) + Decimal(str(ln.get("discount") or 0))
         r = [d, ln.get("description") or "", ln.get("sac") or "", f"{qty:f}", inr(ln.get("rate")),
-             inr(ln.get("amount")), inr(ln.get("tax"))]
-        rows.append(r if gst else [r[0], r[1], r[3], r[4], r[5]])
-    pdf.table(head, rows, widths, right={3, 4, 5, 6} if gst else {2, 3, 4})
+             inr(gross), inr(ln.get("tax"))]
+        rows.append(r if gst else [r[0], r[1], r[3], r[4], r[5], r[6]])
+    pdf.table(head, rows, widths, right={3, 4, 5, 6} if gst else {2, 3, 4, 5})
     tot: list[tuple[str, str]] = []
     if Decimal(str(x.get("discount_total") or 0)):
-        tot.append(("Discount (already in the amounts)", "-" + inr(x["discount_total"])))
+        tot.append(("Discount", "-" + inr(x["discount_total"])))
     tot.append(("Subtotal", inr(x.get("subtotal"))))
     for tx in x.get("taxes") or []:
         tot.append((f"{tx['tax_name']} {Decimal(str(tx['rate'])).normalize():f}% on {inr(tx['taxable'])}",

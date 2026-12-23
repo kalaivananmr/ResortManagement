@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ApiError, BASE, api, authHeaders, printPage, send } from '../api'
 import { openWhatsApp } from '../share'
-import { fmtDate } from '../booking'
+import { fmtDate, stayDates } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 
 export type PaymentDetail = {
@@ -303,8 +303,9 @@ type Printed = {
   details: {
     title: string; seller: { legal_name: string; trade_name: string; gstin: string | null; address: string; state: string; state_code: string | null }
     buyer: { name: string; mobile: string; email: string | null }; place_of_supply?: string; sac?: string; reverse_charge?: string
-    stay: { reference: string; check_in: string; check_out: string; nights: number; guests: number }
-    lines?: { date: string; description: string; sac: string; quantity: string; rate: string; amount: string; tax: string }[]
+    stay: { reference: string; check_in: string; check_out: string; nights: number; guests: number; package?: string | null }
+    lines?: { date: string; description: string; sac: string; quantity: string; rate: string; amount: string; tax: string; discount?: string }[]
+    discount_total?: string
     taxes?: { tax_name: string; rate: string; taxable: string; amount: string }[]
     subtotal?: string; tax_total?: string; rounding?: string; total?: string; amount_paid?: string; amount_due?: string
     original_invoice?: string; original_invoice_date?: string; reason?: string
@@ -321,14 +322,20 @@ export function DocumentPrint() {
   if (err) return <ErrorPanel error={err} />
   if (!doc) return null
   const d = doc.details
+  // 23 Dec 2026: each line at its original amount, then the discount, then the subtotal after it
+  const gross = (l: { amount: string; discount?: string }) => Number(l.amount) + Number(l.discount ?? 0)
+  const disc = Number(d.discount_total ?? 0)
+  // invoices issued before 1.12.0 do not record the package: their corporate line says so
+  const corp = d.stay.package === 'CORPORATE' || (d.lines ?? []).some((l) => l.description.startsWith('Corporate day outing'))
+  const stayLine = corp ? `${fmtDate(d.stay.check_in)}, corporate day outing` : `${fmtDate(d.stay.check_in)} to ${fmtDate(d.stay.check_out)}`
   return (
     <div>
       <div className="row no-print" style={{ marginBottom: 12 }}><Link to={`/bookings/${d.stay.reference}`}>← Back to booking</Link><span className="spacer" />
         <button className="secondary" data-testid="doc-share-wa" onClick={() => openWhatsApp(d.buyer.mobile, [
           `*${d.seller.trade_name || d.seller.legal_name}* - ${d.title}`, `${doc.type === 'INVOICE' ? 'Invoice' : 'Credit note'} no. ${doc.number}, ${fmtDate(doc.issued_at.slice(0, 10))}`,
-          `Booking ${d.stay.reference}, ${fmtDate(d.stay.check_in)} to ${fmtDate(d.stay.check_out)}`, '',
-          ...(d.lines ?? []).map((l) => `${fmtDate(l.date)} ${l.description}: ${inr(l.amount)}`), '',
-          `Taxable value: ${inr(doc.taxable_amount)}`, ...(d.taxes ?? []).map((t) => `${t.tax_name} @ ${Number(t.rate)}%: ${inr(t.amount)}`),
+          `Booking ${d.stay.reference}, ${stayLine}`, '',
+          ...(d.lines ?? []).map((l) => `${fmtDate(l.date)} ${l.description}: ${inr(gross(l))}`), '',
+          ...(disc ? [`Discount: -${inr(disc)}`] : []), `Subtotal: ${inr(doc.taxable_amount)}`, ...(d.taxes ?? []).map((t) => `${t.tax_name} @ ${Number(t.rate)}%: ${inr(t.amount)}`),
           `*Total: ${inr(doc.total_amount)}*`, ...(d.amount_paid ? [`Paid: ${inr(d.amount_paid)}`] : []),
           ...(d.amount_due ? [`*Balance due: ${inr(d.amount_due)}*`] : []), '', 'Thank you for staying with us.'].join('\n'))}>Share on WhatsApp</button>
         <button onClick={() => printPage(`${doc.number}`)}>Print / PDF</button></div>
@@ -342,16 +349,17 @@ export function DocumentPrint() {
             {d.place_of_supply && <>Place of supply: {d.place_of_supply}<br /></>}{d.reverse_charge && <>Reverse charge: {d.reverse_charge}</>}</div>
         </div>
         <p><strong>Billed to:</strong> {d.buyer.name}, {d.buyer.mobile}{d.buyer.email ? `, ${d.buyer.email}` : ''}<br />
-          <strong>Stay:</strong> booking {d.stay.reference}, {fmtDate(d.stay.check_in)} to {fmtDate(d.stay.check_out)} ({d.stay.nights} night(s), {d.stay.guests} guest(s))</p>
+          <strong>Stay:</strong> booking {d.stay.reference}, {stayLine} ({corp ? '' : `${d.stay.nights} night(s), `}{d.stay.guests} guest(s))</p>
         {d.lines && (
           <table>
-            <thead><tr><th>Date</th><th>Description</th><th>SAC</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Taxable value</th></tr></thead>
-            <tbody>{d.lines.map((l, i) => <tr key={i}><td>{fmtDate(l.date)}</td><td>{l.description}</td><td>{l.sac}</td><td className="num">{Number(l.quantity)}</td><td className="num">{inr(l.rate)}</td><td className="num">{inr(l.amount)}</td></tr>)}</tbody>
+            <thead><tr><th>Date</th><th>Item</th><th>SAC</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Amount</th><th className="num">Tax</th></tr></thead>
+            <tbody>{d.lines.map((l, i) => <tr key={i}><td>{fmtDate(l.date)}</td><td>{l.description}</td><td>{l.sac}</td><td className="num">{Number(l.quantity)}</td><td className="num">{inr(l.rate)}</td><td className="num">{inr(gross(l))}</td><td className="num">{inr(l.tax)}</td></tr>)}</tbody>
           </table>
         )}
         <table style={{ marginTop: 10 }}>
           <tbody>
-            <tr><td>Taxable value</td><td className="num">{inr(doc.taxable_amount)}</td></tr>
+            {d.lines && disc > 0 && <tr data-testid="doc-discount"><td>Discount</td><td className="num">−{inr(disc)}</td></tr>}
+            <tr><td>{d.lines ? 'Subtotal (taxable value)' : 'Taxable value'}</td><td className="num" data-testid="doc-subtotal">{inr(doc.taxable_amount)}</td></tr>
             {d.taxes?.map((t) => <tr key={t.tax_name + t.rate}><td>{t.tax_name} @ {Number(t.rate)}% on {inr(t.taxable)}</td><td className="num">{inr(t.amount)}</td></tr>)}
             {!d.taxes && <tr><td>Tax reversed</td><td className="num">{inr(doc.tax_amount)}</td></tr>}
             {d.rounding && Number(d.rounding) !== 0 && <tr><td>Rounding</td><td className="num">{inr(d.rounding)}</td></tr>}
@@ -369,7 +377,7 @@ export function DocumentPrint() {
 
 type Receipt = {
   receipt_number: string; issued_at: string; resort: { name: string; legal_name: string | null; gstin: string | null; address: string | null }
-  customer: { name: string; mobile: string }; booking: { reference: string; check_in: string; check_out: string; total: number }
+  customer: { name: string; mobile: string }; booking: { reference: string; check_in: string; check_out: string; total: number; package?: string | null }
   payment: { kind: string; amount: number; method: string | null; reference: string | null; offline: boolean }; amount_paid_to_date: number; amount_due: number; note: string
 }
 
@@ -384,14 +392,14 @@ export function ReceiptView() {
         <button className="secondary" data-testid="receipt-share-wa" onClick={() => openWhatsApp(data.customer.mobile, [
           `*${data.resort.legal_name ?? data.resort.name}* - Payment receipt ${data.receipt_number}`,
           `Received from ${data.customer.name}: *${inr(data.payment.amount)}* by ${data.payment.method}${data.payment.reference ? ` (ref. ${data.payment.reference})` : ''}`,
-          `Booking ${data.booking.reference}, ${fmtDate(data.booking.check_in)} to ${fmtDate(data.booking.check_out)}`,
+          `Booking ${data.booking.reference}, ${stayDates(data.booking.check_in, data.booking.check_out, data.booking.package, ' to ')}`,
           `Booking total ${inr(data.booking.total)} · paid to date ${inr(data.amount_paid_to_date)} · balance ${inr(data.amount_due)}`, '', 'Thank you.'].join('\n'))}>Share on WhatsApp</button>
         <button onClick={() => printPage(`Receipt ${data.receipt_number}`)}>Print / PDF</button></div>
       <div className="doc-print" data-testid="receipt">
         <h1>PAYMENT RECEIPT</h1>
         <p><strong>{data.resort.legal_name ?? data.resort.name}</strong>{data.resort.gstin ? ` · GSTIN ${data.resort.gstin}` : ''}<br />{data.resort.address}</p>
         <p>Receipt <strong data-testid="receipt-number">{data.receipt_number}</strong> · {fmtDateTime(data.issued_at)}</p>
-        <p>Received from <strong>{data.customer.name}</strong> ({data.customer.mobile}) <strong data-testid="receipt-amount">{inr(data.payment.amount)}</strong> by {data.payment.method}{data.payment.offline ? ' at the resort' : ' online'} (ref. {data.payment.reference}) towards the {data.payment.kind.toLowerCase()} for booking {data.booking.reference}, {fmtDate(data.booking.check_in)} to {fmtDate(data.booking.check_out)}.</p>
+        <p>Received from <strong>{data.customer.name}</strong> ({data.customer.mobile}) <strong data-testid="receipt-amount">{inr(data.payment.amount)}</strong> by {data.payment.method}{data.payment.offline ? ' at the resort' : ' online'} (ref. {data.payment.reference}) towards the {data.payment.kind.toLowerCase()} for booking {data.booking.reference}, {stayDates(data.booking.check_in, data.booking.check_out, data.booking.package, ' to ')}.</p>
         <p>Booking total {inr(data.booking.total)} · paid to date {inr(data.amount_paid_to_date)} · balance {inr(data.amount_due)}</p>
         <p className="subtitle">{data.note}</p>
       </div>

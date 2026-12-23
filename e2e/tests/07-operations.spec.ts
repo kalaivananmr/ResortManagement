@@ -3,7 +3,7 @@ import path from 'node:path'
 import { expect, test, type Browser, type Page } from '@playwright/test'
 import { login, shot } from './helpers'
 
-// Phase 5: operations (A5.6, A5.9, A11, A21) with the decisions of 28-29 Nov 2026: photo ID for every adult and an
+// Phase 5: operations (A5.6, A5.9, A11, A21) with the decisions of 28-29 Nov 2026: photo ID (since 23 Dec 2026: one guest's) and an
 // encrypted ID copy kept for an admin-set period (D-20); no-show marked by staff from the late-arrival list, no refund
 // (D-21); early check-in / late check-out by availability with admin-set charges (D-22); security deposit (D-23);
 // balance due before check-in or pending bill (item 3); tax invoice at check-out (D-27).
@@ -93,7 +93,7 @@ test.describe.serial('Phase 5: operations', () => {
     await s.close()
   })
 
-  test('E2E-47 (A5.9, D-20, D-23, DB-066) check-in needs photo ID for every adult; ID copy stored; deposit collected', async ({ browser }) => {
+  test('E2E-47 (A5.9, D-20, D-23, 23 Dec 2026) check-in needs one guest\'s photo ID, more guests can be added; ID copy stored; deposit collected', async ({ browser }) => {
     fullRef = await bookAndPay(page, day(10, 3), 'R1', '98453 50002', 'Anita Joseph', 'pay-full')
     expect(script('arrive.py', fullRef)).toContain('stays moved: 1')
     const s = await staffPage(browser, 'frontdesk1')
@@ -101,10 +101,12 @@ test.describe.serial('Phase 5: operations', () => {
     await expect(s.getByTestId('fd-arrivals')).toContainText(fullRef)
     await shot(s, 'E2E-47-a-front-desk-arrivals')
     await s.getByTestId(`checkin-${fullRef}`).click()
-    await s.getByTestId('ci-idnum-0').fill('2345 6789 0123')
+    await expect(s.getByTestId('ci-name-1')).toHaveCount(0)          // one guest is asked for; no count of guests
     await s.getByTestId('ci-submit').click()
-    await expect(s.getByTestId('ops-message')).toContainText('photo ID type and number are required for every adult')
+    await expect(s.getByTestId('ops-message')).toContainText('photo ID type and ID number of at least one guest')
     await shot(s, 'E2E-47-b-id-missing-rejected', true)
+    await s.getByTestId('ci-idnum-0').fill('2345 6789 0123')
+    await s.getByTestId('ci-add').click()
     await s.getByTestId('ci-name-1').fill('Joseph Mathew')
     await s.getByTestId('ci-idtype-1').selectOption('PASSPORT')
     await s.getByTestId('ci-idnum-1').fill('P1234567')
@@ -126,8 +128,6 @@ test.describe.serial('Phase 5: operations', () => {
     const fd = await staffPage(browser, 'frontdesk1')
     await fd.goto(`/bookings/${advRef}/check-in`)
     await fd.getByTestId('ci-idnum-0').fill('3456 7890 1234')
-    await fd.getByTestId('ci-name-1').fill('Kavya Rao')
-    await fd.getByTestId('ci-idnum-1').fill('4567 8901 2345')
     await fd.getByTestId('ci-submit').click()
     await expect(fd.getByTestId('ops-message')).toContainText('was due before check-in and is unpaid')
     await fd.getByTestId('ci-exception').fill('Guest pays by UPI at check-out')
@@ -138,8 +138,6 @@ test.describe.serial('Phase 5: operations', () => {
     const admin = await staffPage(browser, 'admin1')
     await admin.goto(`/bookings/${advRef}/check-in`)
     await admin.getByTestId('ci-idnum-0').fill('3456 7890 1234')
-    await admin.getByTestId('ci-name-1').fill('Kavya Rao')
-    await admin.getByTestId('ci-idnum-1').fill('4567 8901 2345')
     await admin.getByTestId('ci-submit').click()
     await admin.getByTestId('ci-exception').fill('Guest pays by UPI at check-out')
     await admin.getByTestId('ci-submit').click()

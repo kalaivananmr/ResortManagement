@@ -158,14 +158,22 @@ export function DateChangePanel({ reference, status, reload, corporate = false }
 
 type Amendment = { id: number; amendment_type: string; old_values: Record<string, string>; new_values: Record<string, string>; price_difference: number; fee_amount: number; via: string; created_at: string; by: string | null }
 
+const AMEND: Record<string, string> = { FOOD: 'Meals changed', CONTACT: 'Contact details changed', EARLY_CHECKIN: 'Early check-in granted',
+  LATE_CHECKOUT: 'Late check-out granted', GUESTS: 'Guests changed', DATES: 'Dates changed' }
+const amendLabel = (t: string) => AMEND[t] ?? (t.charAt(0) + t.slice(1).toLowerCase()).replace(/_/g, ' ')
+
 export function AmendmentList({ items }: { items: Amendment[] }) {
   if (!items?.length) return null
   return (
     <div className="panel" data-testid="amendments">
       <h2>Changes to this booking</h2>
-      <table><thead><tr><th>When</th><th>By</th><th>From</th><th>To</th><th className="num">Fee</th><th className="num">Difference</th><th>Requested via</th></tr></thead>
-        <tbody>{items.map((a) => <tr key={a.id}><td>{fmtDateTime(a.created_at)}</td><td>{a.by}</td><td>{fmtDate(a.old_values.check_in)} → {fmtDate(a.old_values.check_out)}</td>
-          <td>{fmtDate(a.new_values.check_in)} → {fmtDate(a.new_values.check_out)}</td><td className="num">{inr(a.fee_amount)}</td><td className="num">{inr(a.price_difference)}</td><td>{a.via}</td></tr>)}</tbody></table>
+      {/* 23 Dec 2026: only a date change has dates; meals, early check-in and the like show what changed */}
+      <table><thead><tr><th>When</th><th>By</th><th>Change</th><th className="num">Fee</th><th className="num">Difference</th><th>Requested via</th></tr></thead>
+        <tbody>{items.map((a) => <tr key={a.id}><td>{fmtDateTime(a.created_at)}</td><td>{a.by}</td>
+          <td data-testid={`amend-${a.id}`}>{a.old_values?.check_in && a.new_values?.check_in
+            ? <>Dates {fmtDate(a.old_values.check_in)} → {fmtDate(a.old_values.check_out)} changed to {fmtDate(a.new_values.check_in)} → {fmtDate(a.new_values.check_out)}</>
+            : amendLabel(a.amendment_type)}</td>
+          <td className="num">{inr(a.fee_amount)}</td><td className="num">{inr(a.price_difference)}</td><td>{a.via}</td></tr>)}</tbody></table>
     </div>
   )
 }

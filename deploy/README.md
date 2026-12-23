@@ -2,6 +2,14 @@
 
 **Start with `Lakshmi_Resort_Deployment_Guide_v1.2.docx` in this folder.** It is written for the person at the resort and covers everything step by step. This page is a short summary for a technician.
 
+## Release 1.12.0 (23 December 2026)
+Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. No new database change; a server on 1.10.0 also gets migration 0029 (from 1.11.0) by itself when the api starts. Take a backup first (`sudo lakshmi backup`). After the update press Ctrl+F5 once in each browser.
+
+* **Bill: original amount, then the discount, then the subtotal.** Wherever a bill is shown (the price on New booking and on the guest booking page, the booking page, the tax invoice page and its PDF, the bill and the invoice shared on WhatsApp) each line shows Date, Item, Qty, Rate, its **original amount** and Tax; the next row is the **Discount**, then the **Subtotal** after the discount, then tax, rounding and total. Same for the whole villa and the corporate day outing. Amounts charged are unchanged.
+* **Check-in: one guest's name and photo ID.** The check-in page asks for one guest (filled with the booking's guest name); **+ Add another guest** adds more rows if the front desk wants to record them, and **Remove guest** takes the last one away. The number of guests is not shown. Check-in needs at least one guest with name, ID type and ID number (an ID type always needs its number). If local rules ask for the ID of every adult, add them with **+ Add another guest**.
+* **Corporate day outing is one day.** It is shown as the outing day only ("23 Dec 2026 (day outing)") on the booking page, check-in, front desk, bookings list, receipts, tax invoice (also older corporate invoices), bills, guest messages, My bookings and reports; no "to 24 Dec" and no "1 night". Meals can be chosen for that day only. Late check-out is charged on the same day ("after 6:00 PM"); early check-in shows the corporate start time. Extra charges are due by the end of the outing day. The tax invoice can be issued on the outing day. The next day was already free for other bookings and stays free.
+* **Changes to this booking** shows what changed ("Meals changed", "Early check-in granted", "Dates … changed to …") instead of "Invalid Date".
+
 ## Release 1.11.2 (20 December 2026)
 Install it like any release: replace the program folder, then run `Update.cmd` on Windows or `sudo lakshmi update` on Linux. No database change.
 

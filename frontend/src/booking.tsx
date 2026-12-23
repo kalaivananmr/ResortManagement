@@ -73,6 +73,9 @@ export const fmtTime = (t: string) => {
 }
 export const fmtDate = (iso: string) =>
   new Date(iso + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+/** 23 Dec 2026: a corporate day outing is one day ("Wed, 23 Dec, 2026 (day outing)"); a stay is "from → to". */
+export const stayDates = (checkIn: string, checkOut: string, pkg?: string | null, sep = ' → ') =>
+  pkg === 'CORPORATE' ? `${fmtDate(checkIn)} (day outing)` : `${fmtDate(checkIn)}${sep}${fmtDate(checkOut)}`
 
 export function useRooms() {
   const [rooms, setRooms] = useState<Room[]>([])
@@ -258,19 +261,20 @@ export function QuoteView({ q }: { q: Quote }) {
         {q.available === true && <span className="badge ok" data-testid="quote-available">Available</span>}
       </div>
       <table className="quote-table" data-testid="quote-lines">
-        <thead><tr><th>{o ? 'Date' : 'Night'}</th><th>Item</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Amount</th><th className="num">Tax</th></tr></thead>
+        <thead><tr><th>Date</th><th>Item</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Amount</th><th className="num">Tax</th></tr></thead>
         <tbody>
           {q.lines.map((l, i) => (
             <tr key={i}>
               <td>{fmtDate(l.service_date)}</td><td>{l.description}</td>
-              <td className="num">{l.quantity}</td><td className="num">{inr(l.unit_amount)}{Number(l.discount_amount) > 0 ? <small> −{inr(l.discount_amount)}</small> : null}</td>
-              <td className="num">{inr(l.line_total)}</td><td className="num">{inr(l.tax_amount)}</td>
+              {/* 23 Dec 2026: the original amount; the discount is its own row below, then the subtotal */}
+              <td className="num">{l.quantity}</td><td className="num">{inr(l.unit_amount)}</td>
+              <td className="num">{inr(Number(l.line_total) + Number(l.discount_amount ?? 0))}</td><td className="num">{inr(l.tax_amount)}</td>
             </tr>
           ))}
         </tbody>
         <tfoot>
           {q.discount && (
-            <tr data-testid="q-discount"><td colSpan={4}>Discount: {q.discount.name}{q.discount.code ? ` (${q.discount.code})` : ''}, {Number(q.discount.percent_of_stay)}% of the stay; already taken off the rent above
+            <tr data-testid="q-discount"><td colSpan={4}>Discount: {q.discount.name}{q.discount.code ? ` (${q.discount.code})` : ''}, {Number(q.discount.percent_of_stay)}% of the stay
               {q.discount.mobile_bound && !q.discount.mobile_checked && <small data-testid="q-discount-mobile"><br />This code is for one mobile number; it is checked against the guest's verified number when the dates are held.</small>}
               {q.discount.expires_on && <small data-testid="q-discount-expiry"><br />Code valid until {fmtDate(q.discount.expires_on)}.</small>}</td><td className="num">−{inr(q.discount.amount)}</td><td /></tr>
           )}

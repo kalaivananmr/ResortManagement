@@ -3,12 +3,12 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError, api, authHeaders, isApp, saveBlob, send } from '../api'
-import { AgeList, StayForm, defaultStay, fmtDate, useRooms, type Stay } from '../booking'
+import { AgeList, StayForm, defaultStay, fmtDate, stayDates, useRooms, type Stay } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 
 const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8010'
 
-type Row = { reference: string; status: string; check_in: string; check_out: string; guest: string; mobile: string; guest_count: number
+type Row = { reference: string; status: string; check_in: string; check_out: string; package_code?: string | null; guest: string; mobile: string; guest_count: number
   amount_due: number; payment_state: string; rooms: string; deposit: string | null; checked_in_at: string | null }
 type Desk = { today: string; arrivals: Row[]; in_house: Row[]; departures: Row[]; late_arrivals: { reference: string; guest: string; mobile: string; check_in: string; payment_state: string }[] }
 
@@ -35,7 +35,7 @@ export function FrontDesk() {
   const table = (rows: Row[], id: string, action?: (r: Row) => React.ReactNode) => (
     <table data-testid={id}><thead><tr><th>Booking</th><th>Guest</th><th>Booked for</th><th>Stay</th><th>Guests</th><th>Payment</th><th className="num">Due</th><th>Deposit</th><th /></tr></thead>
       <tbody>{rows.map((r) => <tr key={r.reference}><td><Link to={`/bookings/${r.reference}`}>{r.reference}</Link><br /><small>{r.status.replace('_', ' ')}</small></td>
-        <td>{r.guest}<br /><small>{r.mobile}</small></td><td>{r.rooms}</td><td>{fmtDate(r.check_in)} → {fmtDate(r.check_out)}</td><td>{r.guest_count}</td>
+        <td>{r.guest}<br /><small>{r.mobile}</small></td><td>{r.rooms}</td><td>{stayDates(r.check_in, r.check_out, r.package_code)}</td><td>{r.guest_count}</td>
         <td>{r.payment_state.replace(/_/g, ' ')}</td><td className="num">{inr(r.amount_due)}</td><td>{r.deposit ?? '—'}</td><td>{action?.(r)}</td></tr>)}</tbody></table>
   )
   if (error) return <ErrorPanel error={error} />
@@ -59,7 +59,7 @@ export function FrontDesk() {
 }
 
 type GuestRow = { id: number; type: string; age: number | null; name: string | null; id_type: string | null; id_number: string | null; id_verified_at: string | null }
-type Detail = { reference: string; status: string; check_in: string; check_out: string; guest_rows: GuestRow[]; customer: { name: string }; payment_detail: { amount_due: number; state: string }
+type Detail = { reference: string; status: string; check_in: string; check_out: string; package?: string | null; guest_rows: GuestRow[]; customer: { name: string }; payment_detail: { amount_due: number; state: string }
   deposit: { status: string; amount: number; method: string } | null; deposit_default: number | null; id_copies_enabled: boolean
   id_copies: { id: number; booking_guest_id: number; purged_at: string | null }[] }
 const ID_TYPES = ['AADHAAR', 'PASSPORT', 'DRIVING_LICENCE', 'VOTER_ID', 'PAN', 'OTHER']
@@ -72,17 +72,21 @@ export function CheckIn() {
   const [dep, setDep] = useState({ method: '', reference: '', amount: '' })
   const [exception, setException] = useState('')
   const [needsException, setNeedsException] = useState(false)
+  // 23 Dec 2026: one guest's name and photo ID are asked for; more guests are added only if the desk wants to
+  const [shown, setShown] = useState(1)
   const { show, setMsg } = useMsg()
   useEffect(() => {
     if (data) setDep((d) => ({ ...d, amount: d.amount || (data.deposit_default ? String(Number(data.deposit_default)) : '') }))
-    if (data) setRows(Object.fromEntries(data.guest_rows.map((g, i) => [g.id, { name: g.name ?? (i === 0 ? data.customer.name : ''), id_type: g.id_type ?? (g.type === 'ADULT' ? 'AADHAAR' : ''), id_number: g.id_number ?? '' }])))
+    if (data) setRows(Object.fromEntries(data.guest_rows.map((g, i) => [g.id, { name: g.name ?? (i === 0 ? data.customer.name : ''), id_type: g.id_type ?? (i === 0 ? 'AADHAAR' : ''), id_number: g.id_number ?? '' }])))
+    if (data) setShown(Math.max(1, data.guest_rows.reduce((n, g, i) => (g.id_number ? i + 1 : n), 0)))
   }, [data])
   if (error) return <ErrorPanel error={error} />
   if (!data) return null
+  const visible = data.guest_rows.slice(0, shown)
   const submit = async () => {
     setMsg(null)
     try {
-      for (const g of data.guest_rows) {
+      for (const g of visible) {
         const f = rows[g.id]?.file
         if (f) {
           const fd = new FormData()
@@ -92,7 +96,7 @@ export function CheckIn() {
         }
       }
       await send('POST', `/api/staff/bookings/${reference}/check-in`, {
-        guests: data.guest_rows.map((g) => ({ guest_id: g.id, name: rows[g.id]?.name || null, id_type: rows[g.id]?.id_type || null, id_number: rows[g.id]?.id_number || null })),
+        guests: visible.map((g) => ({ guest_id: g.id, name: rows[g.id]?.name || null, id_type: rows[g.id]?.id_type || null, id_number: rows[g.id]?.id_number || null })),
         deposit: dep.method && !data.deposit ? { method: dep.method, reference: dep.reference || null, amount: dep.amount || null } : null, balance_exception_reason: exception || null })
       nav(`/bookings/${reference}?checkedin=1`)
     } catch (e) {
@@ -102,11 +106,11 @@ export function CheckIn() {
     }
   }
   return (
-    <Page title={`Check in ${data.reference}`} subtitle={`${data.customer.name} · ${fmtDate(data.check_in)} → ${fmtDate(data.check_out)}. Enter the name of every guest; a valid government photo ID is required for every adult (A5.9).`}>
+    <Page title={`Check in ${data.reference}`} subtitle={`${data.customer.name} · ${stayDates(data.check_in, data.check_out, data.package)}. Enter the guest's name and a valid government photo ID; add another guest only if needed.`}>
       {show}
       <div className="panel">
-        <table data-testid="checkin-guests"><thead><tr><th>#</th><th>Guest</th><th>Name</th><th>Photo ID type</th><th>ID number</th><th>Photo of the ID (stored encrypted, deleted automatically)</th></tr></thead>
-          <tbody>{data.guest_rows.map((g, i) => <tr key={g.id}><td>{i + 1}</td><td>{g.type}{g.age !== null ? ` (${g.age})` : ''}</td>
+        <table data-testid="checkin-guests"><thead><tr><th>Name</th><th>Photo ID type</th><th>ID number</th><th>Photo of the ID (stored encrypted, deleted automatically)</th><th /></tr></thead>
+          <tbody>{visible.map((g, i) => <tr key={g.id}>
             <td><input data-testid={`ci-name-${i}`} value={rows[g.id]?.name ?? ''} onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], name: e.target.value } })} /></td>
             <td><select data-testid={`ci-idtype-${i}`} value={rows[g.id]?.id_type ?? ''} onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], id_type: e.target.value } })}><option value="">—</option>{ID_TYPES.map((t) => <option key={t}>{t}</option>)}</select></td>
             <td><input data-testid={`ci-idnum-${i}`} value={rows[g.id]?.id_number ?? ''} onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], id_number: e.target.value } })} /></td>
@@ -121,7 +125,10 @@ export function CheckIn() {
                 <label className="btn-link secondary" style={{ cursor: 'pointer' }}>Choose file
                   <input type="file" hidden data-testid={`ci-file-${i}`} accept="image/png,image/jpeg,application/pdf" onChange={(e) => setRows({ ...rows, [g.id]: { ...rows[g.id], file: e.target.files?.[0] } })} /></label>
               </span>
-            )}</td></tr>)}</tbody></table>
+            )}</td>
+            <td>{i > 0 && i === shown - 1 && <button type="button" className="secondary" data-testid={`ci-row-remove-${i}`}
+              onClick={() => { setRows({ ...rows, [g.id]: { name: '', id_type: '', id_number: '' } }); setShown(shown - 1) }}>Remove guest</button>}</td></tr>)}</tbody></table>
+        {shown < data.guest_rows.length && <button type="button" className="secondary" style={{ marginTop: 8 }} data-testid="ci-add" onClick={() => setShown(shown + 1)}>+ Add another guest</button>}
         <h3>Security deposit</h3>
         {data.deposit ? <p data-testid="ci-dep-taken">Already taken: {inr(data.deposit.amount)} ({data.deposit.method}).</p> : (
         <div className="row"><select data-testid="ci-dep-method" value={dep.method} onChange={(e) => setDep({ ...dep, method: e.target.value })}>

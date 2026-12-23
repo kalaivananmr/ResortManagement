@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, api, send } from '../api'
 import { useBranding } from '../ui'
-import { fmtDate } from '../booking'
+import { fmtDate, stayDates } from '../booking'
 import { ErrorPanel, Page, can, fmtDateTime, inr, useApi, useMe, useScrollIntoView } from '../ui'
 import { GuestRequestForm } from './Changes'
 import { GuestMeals } from './Food'
@@ -13,7 +13,7 @@ const channel = () => (window.matchMedia?.('(display-mode: standalone)').matches
 
 // ---------------------------------------------------------------- customer: My bookings
 
-type MyBooking = { reference: string; status: string; check_in: string; check_out: string; guest_count: number; total_amount: number
+type MyBooking = { reference: string; status: string; check_in: string; check_out: string; package_code?: string | null; guest_count: number; total_amount: number
   amount_due: number; payment_state: string; rooms: string | null; whole_resort: boolean; discount_amount: number }
 type Profile = { full_name: string; mobile: string; email: string | null; consents: { whatsapp: boolean; marketing: boolean }
   requests: { id: number; request_type: string; status: string; details: string | null; resolution_notes: string | null; received_at: string; closed_at: string | null }[]
@@ -105,7 +105,7 @@ export function MyBookings() {
                     <div className="row" style={{ justifyContent: 'space-between' }}>
                       <strong>{b.reference}</strong><span className={`badge st-${b.status}`}>{b.status.replace(/_/g, ' ')}</span>
                     </div>
-                    <div>{b.whole_resort ? 'Whole villa' : b.rooms} · {fmtDate(b.check_in)} → {fmtDate(b.check_out)} · {b.guest_count} guests</div>
+                    <div>{b.whole_resort ? 'Whole villa' : b.rooms} · {stayDates(b.check_in, b.check_out, b.package_code)} · {b.guest_count} guests</div>
                     <div>Total {inr(b.total_amount)}{Number(b.discount_amount) > 0 ? ` (discount ${inr(b.discount_amount)})` : ''}{Number(b.amount_due) > 0 ? ` · due ${inr(b.amount_due)}` : ''}</div>
                     <button className="secondary" data-testid={`my-open-${b.reference}`} aria-expanded={open === b.reference}
                       onClick={() => setOpen(open === b.reference ? null : b.reference)}>{open === b.reference ? 'Hide details' : 'Details, payment and requests'}</button>

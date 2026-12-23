@@ -27,6 +27,7 @@ from app.models import Resort
 from app.models_booking import Booking, BookingAmendment
 from app.models_food import FoodMeal, FoodMenuOption, FoodPricingRule, FoodSelection
 from app.models_booking import TaxRule
+from app.services import stay as stay_dates
 from app.services.audit import write_audit
 from app.services.config_service import effective_config
 
@@ -219,7 +220,7 @@ def change_meals(db: Session, resort: Resort, booking: Booking, selections: list
     booking = operations.lock(db, booking)
     if booking.status not in ("CONFIRMED", "CHECKED_IN"):
         raise HTTPException(409, f"Meals cannot be changed on a {booking.status} booking")
-    lines, errors = food_lines(db, resort, booking.check_in, booking.check_out, booking.guest_count, selections)
+    lines, errors = food_lines(db, resort, booking.check_in, stay_dates.last_day(booking), booking.guest_count, selections)
     if errors:
         raise HTTPException(422, {"message": errors[0], "errors": errors})
     cfg = effective_config(db, resort.id)
@@ -286,7 +287,7 @@ def clear_for_date_change(db: Session, booking: Booking, actor: int) -> Decimal:
 
 def booking_meals(db: Session, resort: Resort, booking: Booking) -> dict:
     sel = {(s.service_date, s.meal_type): s for s in current_selections(db, booking)}
-    menu = menu_for_stay(db, resort, booking.check_in, booking.check_out)
+    menu = menu_for_stay(db, resort, booking.check_in, stay_dates.last_day(booking))   # corporate: the outing day only
     for day in menu:
         for m in day["meals"]:
             s = sel.get((day["date"], m["meal_type"]))

@@ -20,6 +20,7 @@ from app.models import Resort
 from app.models_booking import (Booking, BookingGuest, BookingPriceLine, BookingStatusHistory,
                                 BookingTermsAcceptance, Customer, InventoryAllocation, Room)
 from app.services import inventory, terms_service
+from app.services import stay as stay_dates
 from app.services.audit import write_audit
 from app.services.config_service import effective_config
 from app.services.pricing import StayRequest, build_quote
@@ -200,8 +201,9 @@ def booking_view(db: Session, booking: Booking, staff: bool) -> dict:
     held = alloc.status == "HELD" and alloc.hold_expires_at and alloc.hold_expires_at > now
     out = {
         "reference": booking.booking_reference, "status": booking.status, "channel": booking.booking_channel,
-        "check_in": booking.check_in, "check_out": booking.check_out,
-        "nights": (booking.check_out - booking.check_in).days, "whole_resort": booking.whole_resort,
+        # 23 Dec 2026: a corporate day outing is shown as its one day (stored end date D + 1 is internal)
+        "check_in": booking.check_in, "check_out": stay_dates.last_day(booking),
+        "nights": stay_dates.nights(booking), "whole_resort": booking.whole_resort,
         "rooms": [{"id": r[0], "code": r[1], "name": r[2]} for r in rooms],
         "guests": {"total": booking.guest_count, "adults": booking.adult_count, "children": booking.child_count},
         "allocation": {"status": alloc.status, "hold_expires_at": alloc.hold_expires_at,
@@ -253,7 +255,7 @@ def _mask(m: str) -> str:
 def list_bookings(db: Session, resort: Resort, status: str | None, limit: int = 100) -> list[dict]:
     rows = db.execute(text("""
         SELECT b.booking_reference AS reference, b.status::text AS status, b.booking_channel::text AS channel,
-               b.check_in, b.check_out, b.guest_count, b.total_amount, b.whole_resort, b.created_at, b.package_code,
+               b.check_in, (CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END) AS check_out, b.guest_count, b.total_amount, b.whole_resort, b.created_at, b.package_code,
                c.full_name AS customer, c.mobile_e164 AS mobile, b.customer_mobile_verified AS mobile_verified,
                a.status::text AS allocation_status, a.hold_expires_at, u.display_name AS created_by,
                b.payment_state::text AS payment_state, b.bill_sent_at,

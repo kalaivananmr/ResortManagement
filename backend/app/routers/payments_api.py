@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_resort
 from app.config import settings
+from app.services import stay as stay_dates
 from app.db import SessionLocal, get_db
 from app.models_booking import Booking
 from app.models_payments import Payment
@@ -68,7 +69,7 @@ def booking_status(ref: str, db: Session = Depends(get_db)):
     if b is None:
         raise HTTPException(404, "Booking not found")
     return {"reference": b.booking_reference, "status": b.status, "payment_state": b.payment_state,
-            "check_in": b.check_in, "check_out": b.check_out}
+            "check_in": b.check_in, "check_out": stay_dates.last_day(b), "package": b.package_code}
 
 
 class RazorpayVerifyIn(BaseModel):

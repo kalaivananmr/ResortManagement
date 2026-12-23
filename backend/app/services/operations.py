@@ -146,15 +146,23 @@ def add_service(db: Session, resort: Resort, booking: Booking, kind: str, actor:
     if db.scalar(select(BookingAmendment).where(BookingAmendment.booking_id == booking.id,
                                                 BookingAmendment.amendment_type == kind)):
         raise HTTPException(409, f"{label} has already been granted")
-    night = booking.check_in - timedelta(days=1) if early else booking.check_out
-    taken = _adjacent_free(db, resort, booking, night)
-    if taken:
-        raise HTTPException(409, f"{label} is not available: the room is booked on {night:%d %b %Y} ({', '.join(taken)})")
-    day = booking.check_in if early else booking.check_out
+    corp = booking.package_code == "CORPORATE"
+    # 23 Dec 2026: a corporate day outing is one day; staying later than its end time is on the same day, so the
+    # next day is not looked at (it stays free for other bookings)
+    if early or not corp:
+        night = booking.check_in - timedelta(days=1) if early else booking.check_out
+        taken = _adjacent_free(db, resort, booking, night)
+        if taken:
+            raise HTTPException(409, f"{label} is not available: the room is booked on {night:%d %b %Y} ({', '.join(taken)})")
+    day = booking.check_in if early or corp else booking.check_out
+    if corp:
+        at = (cfg.corporate_check_in_time or cfg.check_in_time) if early else (cfg.corporate_check_out_time or cfg.check_out_time)
+    else:
+        at = cfg.check_in_time if early else cfg.check_out_time
     tax, detail = service_tax(db, resort.id, cfg, day, Decimal(charge))
     lines, totals = _plan_lines(db, booking, None, [{
         "service_date": day, "line_type": kind, "description": f"{label} ({'before' if early else 'after'} "
-        f"{(cfg.check_in_time if early else cfg.check_out_time).strftime('%I:%M %p').lstrip('0')})",
+        f"{at.strftime('%I:%M %p').lstrip('0')})",
         "quantity": Decimal(1), "unit_amount": money(charge), "tax_amount": tax, "line_total": money(charge),
         "source_rule_id": None, "room_id": None, "tax_detail": detail}])
     am = _amend(db, booking, kind, {"total": str(booking.total_amount)},
@@ -191,18 +199,17 @@ def check_in(db: Session, resort: Resort, booking: Booking, guests: list[dict], 
                                  f"grant early check-in first")
     rows = {g.id: g for g in db.scalars(select(BookingGuest).where(BookingGuest.booking_id == booking.id))}
     given = {int(g["guest_id"]): g for g in guests}
-    missing = []
-    for gid, row in rows.items():
-        g = given.get(gid, {})
-        if row.guest_type == "ADULT" and not (g.get("name") and g.get("id_type") and g.get("id_number")):
-            missing.append(gid)
-    if missing:   # DB-066 / A5.9: photo ID is mandatory for every adult
-        raise HTTPException(422, {"message": "Name and photo ID type and number are required for every adult guest",
-                                  "guest_ids": missing})
-    unnamed = [gid for gid, row in rows.items()
-               if not (((given.get(gid) or {}).get("name") or "").strip() or (row.guest_name or "").strip())]
-    if unnamed:   # 18 Dec 2026: the name of each guest, children too
-        raise HTTPException(422, {"message": "Enter the name of every guest (children too)", "guest_ids": unnamed})
+    # 23 Dec 2026: one guest's name and photo ID (type and number) are required; the other guests are optional
+    # and are entered only when the front desk wants to (replaces "every adult", DB-066 / A5.9 and 18 Dec 2026)
+    def has_id(gid: int) -> bool:
+        g, row = given.get(gid) or {}, rows[gid]
+        name = (g.get("name") or "").strip() or (row.guest_name or "").strip()
+        return bool(name and (g.get("id_type") or row.id_document_type)
+                    and ((g.get("id_number") or "").strip() or row.id_document_number))
+    if not any(has_id(gid) for gid in rows):
+        first = next(iter(sorted(rows)), None)
+        raise HTTPException(422, {"message": "Enter the name, photo ID type and ID number of at least one guest",
+                                  "guest_ids": [first] if first else []})
     for gid, g in given.items():
         if g.get("id_type") and not (g.get("id_number") or "").strip():
             raise HTTPException(422, "Enter the ID number for the photo ID type chosen")
@@ -418,7 +425,7 @@ def check_out(db: Session, resort: Resort, booking: Booking, deduction: Decimal,
 def late_arrivals(db: Session, resort: Resort) -> list[dict]:
     cfg = effective_config(db, resort.id)
     rows = db.execute(text("""
-        SELECT b.booking_reference AS reference, b.check_in, b.check_out, c.full_name AS guest, c.mobile_e164 AS mobile,
+        SELECT b.booking_reference AS reference, b.check_in, (CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END) AS check_out, c.full_name AS guest, c.mobile_e164 AS mobile,
                b.guest_count, b.payment_state::text AS payment_state, b.amount_paid
           FROM resort_app.bookings b JOIN resort_app.customers c ON c.id = b.customer_id
          WHERE b.resort_id = :r AND b.status = 'CONFIRMED'
@@ -506,7 +513,7 @@ def front_desk(db: Session, resort: Resort) -> dict:
 
     def q(where: str) -> list[dict]:
         return [dict(r._mapping) for r in db.execute(text(f"""
-            SELECT b.booking_reference AS reference, b.status::text AS status, b.check_in, b.check_out, b.package_code,
+            SELECT b.booking_reference AS reference, b.status::text AS status, b.check_in, (CASE WHEN b.package_code = 'CORPORATE' THEN b.check_in ELSE b.check_out END) AS check_out, b.package_code,
                    c.full_name AS guest, c.mobile_e164 AS mobile, b.guest_count, b.adult_count, b.amount_due,
                    b.payment_state::text AS payment_state, b.checked_in_at, b.checked_out_at,
                    (CASE WHEN b.whole_resort THEN (SELECT 'Whole ' || lower(rs.property_type) FROM resort_app.resorts rs WHERE rs.id = b.resort_id)

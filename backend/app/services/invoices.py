@@ -23,6 +23,7 @@ from app.models_booking import Booking, BookingPriceLine, Customer
 from app.models_payments import Invoice, Refund
 from app.services.audit import write_audit
 from app.services.config_service import resort_today
+from app.services import stay as stay_dates
 from app.services.pricing import money
 
 SAC_ACCOMMODATION = "996311"
@@ -56,9 +57,10 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
     if booking.status not in ("CONFIRMED", "CHECKED_IN", "CHECKED_OUT"):
         raise HTTPException(409, f"An invoice cannot be issued for a {booking.status} booking")
     today = resort_today(db, resort.id)
-    if today < booking.check_out and booking.status != "CHECKED_OUT":
+    # 23 Dec 2026: a corporate day outing ends the same day, so its invoice is available on the outing day
+    if today < stay_dates.last_day(booking) and booking.status != "CHECKED_OUT":
         raise HTTPException(409, f"The tax invoice is issued at check-out (D-27): available from "
-                                 f"{booking.check_out:%d %b %Y}")
+                                 f"{stay_dates.last_day(booking):%d %b %Y}")
     existing = db.scalar(select(Invoice).where(Invoice.booking_id == booking.id, Invoice.document_type == "INVOICE"))
     if existing:
         raise HTTPException(409, f"Invoice {existing.document_number} already exists; print a duplicate instead")
@@ -81,8 +83,8 @@ def issue_invoice(db: Session, resort: Resort, booking: Booking, actor: int) -> 
         "buyer": {"name": cust.full_name, "mobile": cust.mobile_e164, "email": cust.email, "gstin": None},
         "reverse_charge": "No", "sac": SAC_ACCOMMODATION, "financial_year": fy,
         "stay": {"reference": booking.booking_reference, "check_in": str(booking.check_in),
-                 "check_out": str(booking.check_out), "nights": (booking.check_out - booking.check_in).days,
-                 "guests": booking.guest_count},
+                 "check_out": str(stay_dates.last_day(booking)), "nights": stay_dates.nights(booking),
+                 "guests": booking.guest_count, "package": booking.package_code},
         "lines": [{"date": str(ln.service_date), "description": ln.description,
                    "sac": "996331" if ln.line_type == "FOOD" else SAC_ACCOMMODATION,
                    "quantity": str(ln.quantity), "rate": str(ln.unit_amount), "discount": str(ln.discount_amount or 0),
